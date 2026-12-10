@@ -10,6 +10,17 @@ from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 
 
+LEAD_TIME_EDITIONS = {
+    "IEA": ("https://iea.blob.core.windows.net/assets/744ff0bb-905a-4f9f-83e3-2d04ce99e09c/"
+            "BuildingtheFutureTransmissionGrid.pdf",
+            "857489f872e85c0a7cdd46ef7d7aed81346b52a3379d26f07c19ffbbb0d9384f"),
+    "ENTSO-E": ("https://eepublicdownloads.blob.core.windows.net/public-cdn-container/clean-documents/"
+                "Publications/Position%20papers%20and%20reports/2026/"
+                "entso-e_report_investment_supply_chain_assessment_2026_261030.pdf",
+                "df1d44a3e67e7707889dfeeab95045ac5828a7ca10b1e42dea0b84f129722ba7"),
+}
+
+
 class Incomplete(Exception):
     """The service disclosed missing or unusable evidence for this check."""
 
@@ -190,12 +201,89 @@ def unsupported(base):
             "out-of-scope request dispatched a market action")
 
 
+def lead_time_evidence(base, locale, prompt, material):
+    answer, tools = analyze(base, locale, prompt)
+    require(not {"eurostat_series", "historical_scenarios"} & tools.keys(), "a price tool answered a delivery question")
+    require("equipment_lead_times" in tools, "missing lead-time retrieval")
+    data = answer["data"]
+    if tools["equipment_lead_times"] == "failed":
+        require(data["status"] == "insufficient_evidence" and not answer["requires_review"]
+                and not answer["sources"], "publisher failure produced a delivery estimate")
+        raise Incomplete("lead-time publisher unavailable; verified abstention")
+    require(data["status"] == "historical_benchmark" and data["material"] == material,
+            "missing scoped historical lead-time answer")
+    availability = data["availability"]
+    require(availability["supplier_stock"] is None and availability["supplier_lead_time"] is None,
+            "a public benchmark became a supplier commitment")
+    cards = answer["cards"]
+    require(answer["requires_review"] and any(c["type"] == "recommendation" for c in cards), "supplier review missing")
+    citations = {(s["url"], s["published_at"]) for s in answer["sources"]}
+    observations = [c for c in cards if c["type"] == "observation"]
+    records = availability["benchmarks"]
+    require(records and len(observations) == len(records), "lead-time scopes missing from visible cards")
+    for record in records:
+        citation = (record["url"], record["published_at"])
+        require(citation in citations and any(citation in {(s["url"], s["published_at"]) for s in c["sources"]}
+                for c in observations), "benchmark lacks dated card attribution")
+        date.fromisoformat(record["published_at"])
+        retrieved = datetime.fromisoformat(record["verified_at"].replace("Z", "+00:00"))
+        require(retrieved.utcoffset() is not None, "benchmark lacks a verification timestamp")
+        expected = LEAD_TIME_EDITIONS.get(record["publisher"])
+        require((record["verification_url"], record["evidence_sha256"]) == expected,
+                "benchmark receipt does not identify the reviewed publisher PDF and its digest")
+    return records, " ".join(c["body"] for c in cards).lower()
+
+
+def cable_lead_time(base):
+    records, visible = lead_time_evidence(base, "en", "What lead time should I allow for high-voltage cables?", "cable")
+    expected = {"global_transmission_cable": {"kind": "range", "lower": 24, "upper": 36},
+                "global_direct_current_cable": {"kind": "more_than", "lower": 60}}
+    require(len(records) == 2 and {r["scope"]: r["months"] for r in records} == expected,
+            "general cable range versus specialist DC threshold changed")
+    for record in records:
+        link = official(record["url"], "www.iea.org")
+        require(link.path == "/reports/building-the-future-transmission-grid/executive-summary"
+                and record["published_at"] == "2025-02-25" and record["study_year"] == 2024,
+                "incorrect IEA survey provenance")
+    require(all(term in visible for term in ("2–3 years", "more than 5 years", "2024", "supplier")),
+            "cable range, threshold, survey year or supplier qualification hidden")
+
+
+def transformer_lead_time(base):
+    records, visible = lead_time_evidence(base, "de", "Welche Lieferzeit gilt für große Transformatoren?", "substation")
+    by_scope = {r["scope"]: r for r in records}
+    expected = {"global_large_power_transformer": {"kind": "up_to", "upper": 48},
+                "european_transformer_245_to_420_kv": {"kind": "at_least", "lower": 36}}
+    for scope, record in by_scope.items():
+        require(record["months"] == expected[scope], "incorrect transformer duration or inequality")
+    if expected.keys() != by_scope.keys():
+        raise Incomplete("transformer benchmark missing from a publisher; full two-source comparison unverified")
+    international = by_scope["global_large_power_transformer"]
+    regional = by_scope["european_transformer_245_to_420_kv"]
+    official(international["url"], "www.iea.org")
+    pdf = official(regional["url"], "eepublicdownloads.blob.core.windows.net")
+    require(regional["published_at"] == "2026-11-03" and pdf.fragment == "page=16"
+            and pdf.path.endswith("entso-e_report_investment_supply_chain_assessment_2026_261030.pdf"),
+            "incorrect ENTSO-E report or page attribution")
+    require(all(term in visible for term in ("bis zu 4 jahre", "mindestens 36 monate", "anbieter", "2024")),
+            "German transformer bounds or supplier qualification hidden")
+
+
+def overhead_lead_time(base):
+    answer, tools = analyze(base, "en", "What lead time should I allow for an overhead transmission line?")
+    require(answer["data"]["status"] == "insufficient_evidence" and not answer["sources"]
+            and not answer["requires_review"], "unsupported conductor lead time produced a transaction or claim")
+    require(any(c["type"] == "evidence_gap" for c in answer["cards"])
+            and not {"eurostat_series", "historical_scenarios"} & tools.keys(), "missing lead-time evidence gap")
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 2:
         sys.exit("usage: python3 public_sources.py [service-base-url]")
     base = (sys.argv[1] if len(sys.argv) == 2 else "http://127.0.0.1:8080").rstrip("/")
     failed = incomplete = False
-    for check in (health, dashboard, copper, power, party, unsupported):
+    for check in (health, dashboard, copper, power, party, unsupported,
+                  cable_lead_time, transformer_lead_time, overhead_lead_time):
         try:
             check(base)
             print("PASS", check.__name__, flush=True)

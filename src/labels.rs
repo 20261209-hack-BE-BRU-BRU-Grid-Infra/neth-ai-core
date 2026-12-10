@@ -1,3 +1,4 @@
+mod availability;
 mod de;
 mod en;
 mod es;
@@ -8,6 +9,7 @@ mod routing;
 mod scenario;
 mod text;
 
+pub use availability::{asks_lead_time, asks_supplier_lead_time, availability_material};
 pub use period::asks_unsupported_period;
 pub use routing::infer;
 pub use scenario::scenario_inputs;

@@ -3,6 +3,10 @@ use std::{env, net::SocketAddr};
 
 pub const OPENAI_RESPONSES_URL: &str = "https://api.openai.com/v1/responses";
 pub const GEMINI_MODELS_URL: &str = "https://generativelanguage.googleapis.com/v1beta/models";
+pub const IEA_GRID_SUMMARY: &str =
+    "https://www.iea.org/reports/building-the-future-transmission-grid/executive-summary";
+pub const IEA_GRID_REPORT: &str = "https://iea.blob.core.windows.net/assets/744ff0bb-905a-4f9f-83e3-2d04ce99e09c/BuildingtheFutureTransmissionGrid.pdf";
+pub const ENTSOE_SUPPLY_REPORT: &str = "https://eepublicdownloads.blob.core.windows.net/public-cdn-container/clean-documents/Publications/Position%20papers%20and%20reports/2026/entso-e_report_investment_supply_chain_assessment_2026_261030.pdf";
 pub const ENGIE_NEWSROOM: &str = "https://corporate.press.engie.be";
 
 pub struct Config {

@@ -1,3 +1,4 @@
+mod availability;
 mod routing;
 use crate::{
     State,
@@ -115,9 +116,11 @@ pub async fn run(state: &State, req: &Request, events: &Events) -> Outcome {
             .await
             .unwrap_or_else(|_| fallback(req)),
     };
-    let mut outcome = match intent.topic {
-        Topic::Procurement => procure(state, req, &intent, events).await,
-        Topic::PowerMarket => match events
+    let timing = availability::request(req);
+    let mut outcome = match (timing, intent.topic) {
+        (Some(request), _) => availability::answer(state, req, request, events).await,
+        (None, Topic::Procurement) => procure(state, req, &intent, events).await,
+        (None, Topic::PowerMarket) => match events
             .tool(
                 "elia_settlements",
                 "Elia Open Data · ods162",
@@ -128,11 +131,12 @@ pub async fn run(state: &State, req: &Request, events: &Events) -> Outcome {
             Ok(value) => cards::power(&req.locale, value),
             Err(_) => cards::gap(&req.locale, "no_source"),
         },
-        Topic::Party => named_party(state, req, events).await,
-        Topic::Unsupported => cards::gap(&req.locale, "unsupported"),
+        (None, Topic::Party) => named_party(state, req, events).await,
+        (None, Topic::Unsupported) => cards::gap(&req.locale, "unsupported"),
     };
     let material = req.material.or(intent.material);
     if let Some(base) = &state.config.storage
+        && timing.is_none()
         && matches!(intent.topic, Topic::Procurement | Topic::PowerMarket)
     {
         let topic = material
@@ -161,10 +165,7 @@ pub async fn run(state: &State, req: &Request, events: &Events) -> Outcome {
         }
     }
     if let Some(base) = &state.config.kev
-        && outcome
-            .sources
-            .iter()
-            .any(|s| s["published_at"].is_string())
+        && outcome.data["partner"]["claims"].is_array()
     {
         if let Ok(decisions) = events
             .tool(
