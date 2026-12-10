@@ -29,4 +29,4 @@ services:
       GIT_CONFIG_VALUE_0: /repo
     volumes:
       - ./.git:/repo/.git:ro
-    command: ["git", "--log-opts=--all", "--redact", "--no-banner", "--no-color", "/repo"]
+    command: ["git", "--log-opts=--all --full-history -m", "--redact=100", "--no-banner", "--no-color", "/repo"]
