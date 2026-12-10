@@ -1,0 +1,26 @@
+mod de;
+mod en;
+mod es;
+mod fr;
+mod it;
+mod period;
+mod routing;
+mod scenario;
+mod text;
+
+pub use period::asks_unsupported_period;
+pub use routing::infer;
+pub use scenario::scenario_inputs;
+
+pub fn label(locale: &str, key: &str) -> &'static str {
+    match locale.split(['-', '_']).next().unwrap_or("en") {
+        "es" => es::lookup(key),
+        "de" => de::lookup(key),
+        "fr" => fr::lookup(key),
+        "it" => it::lookup(key),
+        _ => en::lookup(key),
+    }
+}
+
+#[cfg(test)]
+mod tests;
