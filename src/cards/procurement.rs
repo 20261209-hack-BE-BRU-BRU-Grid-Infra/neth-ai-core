@@ -44,12 +44,14 @@ pub fn procurement(
         "date":analysis.latest.date,"observed_at":analysis.latest.date,"period":"month",
         "language":series.source_language,"dataset_label":series.dataset_label}),
     ];
-    let reading = format!(
-        "{} · Eurostat · {month} · {} (2021 = 100). {}",
+    let mut reading = format!(
+        "{} · Eurostat · {month} · {} (2021 = 100).",
         l(sector),
-        fmt(analysis.latest.value),
-        quality
+        fmt(analysis.latest.value)
     );
+    if !quality.is_empty() {
+        reading.push_str(&format!(" {quality}."));
+    }
     let mut text = format!("{} · {reading} {}", l(equipment), l("proxy_note"));
     let mut cards = vec![card("observation", l("observation"), &text, &sources)];
     let requires_review =
