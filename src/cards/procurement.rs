@@ -1,4 +1,4 @@
-use super::{card, gap, number, trusted_url};
+use super::{card, country::national_sector, gap, number, trusted_url};
 use crate::{
     api::Outcome,
     domain::{Analysis, EvidenceStatus, Material},
@@ -33,6 +33,15 @@ pub fn procurement(
         Material::Line => ("line", "aluminium_sector"),
         Material::Substation => ("substation", "equipment_sector"),
     };
+    let sector_title = if series.country.is_eu() {
+        l(sector).to_owned()
+    } else {
+        format!(
+            "{} · {}",
+            series.country.code(),
+            national_sector(locale, material)
+        )
+    };
     let quality = market_quality(locale, series.quality.as_deref());
     let month = analysis
         .latest
@@ -42,11 +51,12 @@ pub fn procurement(
     let sources = vec![
         json!({"label":series.title,"publisher":series.publisher,"url":series.url,
         "date":analysis.latest.date,"observed_at":analysis.latest.date,"period":"month",
-        "language":series.source_language,"dataset_label":series.dataset_label}),
+        "language":series.source_language,"dataset_label":series.dataset_label,
+        "country":series.country.code(),"geo":series.country.eurostat_geo()}),
     ];
     let mut reading = format!(
         "{} · Eurostat · {month} · {} (2021 = 100).",
-        l(sector),
+        sector_title,
         fmt(analysis.latest.value)
     );
     if !quality.is_empty() {
@@ -110,7 +120,8 @@ pub fn procurement(
         data: json!({
             "status":analysis.status,"material":material,"unit":series.unit,"quality":series.quality,
             "analysis":analysis,"history":series.observations,
-            "source_metadata":{"language":series.source_language,"dataset_label":series.dataset_label}
+            "source_metadata":{"country":series.country.code(),"geo":series.country.eurostat_geo(),
+                "url":series.url,"language":series.source_language,"dataset_label":series.dataset_label}
         }),
     }
 }

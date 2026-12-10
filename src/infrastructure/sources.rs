@@ -1,6 +1,6 @@
 mod dataset;
 
-use crate::domain::{Material, Observation};
+use crate::domain::{Country, Material, Observation};
 use reqwest::{Client, Url};
 use std::time::Duration;
 
@@ -9,6 +9,7 @@ const WINDOW: usize = 60;
 const MAX_BYTES: usize = 128 * 1024;
 
 pub struct MarketSeries {
+    pub country: Country,
     pub title: String,
     pub dataset_label: String,
     pub source_language: String,
@@ -19,8 +20,13 @@ pub struct MarketSeries {
     pub observations: Vec<Observation>,
 }
 
-struct Sector {
-    code: &'static str,
+#[derive(Clone, Copy)]
+pub struct Sector {
+    pub code: &'static str,
+}
+
+impl Sector {
+    pub const MANUFACTURING: Self = Self { code: "C" };
 }
 
 impl From<Material> for Sector {
@@ -33,18 +39,18 @@ impl From<Material> for Sector {
     }
 }
 
-fn dimensions(code: &str) -> [(&str, &str); 6] {
+fn dimensions(code: &str, country: Country) -> [(&str, &str); 6] {
     [
         ("freq", "M"),
         ("indic_bt", "PRC_PRR"),
         ("nace_r2", code),
         ("s_adj", "NSA"),
         ("unit", "I21"),
-        ("geo", "EU27_2020"),
+        ("geo", country.eurostat_geo()),
     ]
 }
 
-fn source_language(locale: &str) -> &'static str {
+pub fn source_language(locale: &str) -> &'static str {
     match locale {
         "de" => "de",
         "fr" => "fr",
@@ -52,7 +58,12 @@ fn source_language(locale: &str) -> &'static str {
     }
 }
 
-fn query_url(base: &Url, code: &str, language: &str) -> Result<Url, String> {
+pub fn series_url(
+    base: &Url,
+    sector: &Sector,
+    locale: &str,
+    country: Country,
+) -> Result<Url, String> {
     if base.scheme() != "https"
         || base.host_str() != Some("ec.europa.eu")
         || base.path() != DATASET_PATH
@@ -68,31 +79,23 @@ fn query_url(base: &Url, code: &str, language: &str) -> Result<Url, String> {
     }
     let mut url = base.clone();
     url.query_pairs_mut()
-        .extend_pairs(dimensions(code))
-        .append_pair("lang", language)
+        .extend_pairs(dimensions(sector.code, country))
+        .append_pair("lang", source_language(locale))
         .append_pair("lastTimePeriod", &WINDOW.to_string());
     Ok(url)
 }
 
 /// The caller supplies a client with redirects disabled. Only this one configured
 /// dataset and the predefined material filters are reachable through this adapter.
-pub async fn fetch(
-    client: &Client,
-    material: Material,
-    dataset_url: &Url,
-) -> Result<MarketSeries, String> {
-    fetch_localized(client, material, dataset_url, "en").await
-}
-
 pub async fn fetch_localized(
     client: &Client,
-    material: Material,
+    sector: &Sector,
     dataset_url: &Url,
     locale: &str,
-) -> Result<MarketSeries, String> {
-    let sector = Sector::from(material);
+    country: Country,
+) -> Result<Option<MarketSeries>, String> {
     let language = source_language(locale);
-    let url = query_url(dataset_url, sector.code, language)?;
+    let url = series_url(dataset_url, sector, locale, country)?;
     let mut response = client
         .get(url.clone())
         .timeout(Duration::from_secs(8))
@@ -122,5 +125,5 @@ pub async fn fetch_localized(
         }
         bytes.extend_from_slice(&chunk);
     }
-    dataset::decode(&bytes, &sector, url, language)
+    dataset::decode(&bytes, sector, url, language, country)
 }

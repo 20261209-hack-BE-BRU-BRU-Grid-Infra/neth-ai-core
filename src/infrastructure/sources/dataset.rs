@@ -1,5 +1,5 @@
 use super::{MarketSeries, Sector, WINDOW, dimensions};
-use crate::domain::Observation;
+use crate::domain::{Country, Observation};
 use reqwest::Url;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -48,10 +48,11 @@ pub(super) fn decode(
     sector: &Sector,
     url: Url,
     language: &str,
-) -> Result<MarketSeries, String> {
+    country: Country,
+) -> Result<Option<MarketSeries>, String> {
     let dataset =
         serde_json::from_slice(bytes).map_err(|_| "Eurostat returned an unreadable dataset.")?;
-    market_series(dataset, sector, url, language)
+    market_series(dataset, sector, url, language, country)
 }
 
 fn valid_period(period: &str) -> bool {
@@ -91,18 +92,19 @@ fn market_series(
     sector: &Sector,
     url: Url,
     language: &str,
-) -> Result<MarketSeries, String> {
+    country: Country,
+) -> Result<Option<MarketSeries>, String> {
     if !dataset.extension.lang.eq_ignore_ascii_case(language) || dataset.label.trim().is_empty() {
         return Err("Eurostat returned missing or unexpected localized metadata.".into());
     }
-    let selected = dimensions(sector.code);
+    let selected = dimensions(sector.code, country);
     let expected = selected.iter().map(|&(name, _)| name).chain(["time"]);
     if dataset.class != "dataset"
         || dataset.source != "ESTAT"
         || !dataset.id.iter().map(String::as_str).eq(expected)
         || dataset.size.len() != 7
         || dataset.size[..6] != [1; 6]
-        || !(1..=WINDOW).contains(&dataset.size[6])
+        || dataset.size[6] > WINDOW
     {
         return Err("Eurostat returned a different source, shape or frequency.".into());
     }
@@ -144,10 +146,10 @@ fn market_series(
         }
     }
     if observations.is_empty() {
-        return Err("Eurostat has no observations for the selected series.".into());
+        return Ok(None);
     }
     let sector_label = category_label(&dataset, "nace_r2", sector.code)?;
-    let geo_label = category_label(&dataset, "geo", "EU27_2020")?;
+    let geo_label = category_label(&dataset, "geo", country.eurostat_geo())?;
     category_label(&dataset, "unit", "I21")?;
     let mut title = format!("{geo_label} · {sector_label}");
     if let Some(flag) = latest_flag.filter(|value| !value.is_empty()) {
@@ -160,7 +162,8 @@ fn market_series(
             .unwrap_or(flag);
         title.push_str(&format!(" ({label})"));
     }
-    Ok(MarketSeries {
+    Ok(Some(MarketSeries {
+        country,
         title,
         dataset_label: dataset.label,
         source_language: dataset.extension.lang.to_ascii_lowercase(),
@@ -170,7 +173,7 @@ fn market_series(
         unit: "Index (2021 = 100)".into(),
         quality: latest_flag.cloned().filter(|flag| !flag.is_empty()),
         observations,
-    })
+    }))
 }
 
 #[cfg(test)]

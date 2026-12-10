@@ -1,6 +1,9 @@
 use crate::State;
-use crate::domain::{self, EvidenceStatus, Material};
-use crate::infrastructure::{elia, sources};
+use crate::domain::{self, Country, EvidenceStatus, Material};
+use crate::infrastructure::{
+    elia,
+    sources::{self, Sector},
+};
 use chrono::{NaiveDate, Utc};
 use serde_json::{Value, json};
 
@@ -9,26 +12,45 @@ struct Feed {
     signal: Option<Value>,
 }
 
-fn unavailable(source: &str, material: Value) -> Feed {
-    Feed {
-        status: json!({"source":source,"material":material,"status":"unavailable"}),
-        signal: None,
-    }
-}
-
 fn eurostat_feed(
-    material: Material,
-    result: Result<sources::MarketSeries, String>,
+    country: Country,
+    material: Value,
+    url: Option<&str>,
+    result: Result<Option<sources::MarketSeries>, String>,
     as_of: NaiveDate,
 ) -> Feed {
+    let mut status = json!({
+        "source":"Eurostat", "country":country, "geo":country.eurostat_geo(),
+        "material":material, "status":"unavailable", "value_available":false,
+    });
+    if let Some(url) = url {
+        status["url"] = json!(url);
+    }
     let series = match result {
-        Ok(series) => series,
-        Err(_) => return unavailable("Eurostat", json!(material)),
+        Ok(Some(series)) if series.country == country => series,
+        Ok(None) => {
+            status["status"] = json!("ok");
+            return Feed {
+                status,
+                signal: None,
+            };
+        }
+        _ => {
+            return Feed {
+                status,
+                signal: None,
+            };
+        }
     };
     // Reuse the procurement analysis's calendar-month age and validity rules.
     let analysis = match domain::analyze(&series.observations, as_of, 1, 0.0) {
         Ok(analysis) => analysis,
-        Err(_) => return unavailable("Eurostat", json!(material)),
+        Err(_) => {
+            return Feed {
+                status,
+                signal: None,
+            };
+        }
     };
     let freshness = if analysis.status == EvidenceStatus::StaleSource {
         "stale"
@@ -36,21 +58,33 @@ fn eurostat_feed(
         "current"
     };
 
+    status["status"] = json!("ok");
+    status["value_available"] = json!(true);
+    status["freshness"] = json!(freshness);
     Feed {
-        status: json!({"source":series.publisher,"material":material,"status":"ok","freshness":freshness}),
+        status,
         signal: Some(json!({
             "title":series.title, "source":series.publisher, "url":series.url,
             "observed_at":analysis.latest.date, "material":material, "value":analysis.latest.value,
             "unit":series.unit, "quality":series.quality, "freshness":freshness,
             "language":series.source_language, "dataset_label":series.dataset_label,
+            "country":country, "geo":country.eurostat_geo(),
         })),
+    }
+}
+
+fn missing_elia(status: &str) -> Feed {
+    Feed {
+        status: json!({"source":"Elia","material":"power_market","country":"BE",
+            "geo":"BE","status":status,"value_available":false}),
+        signal: None,
     }
 }
 
 fn elia_feed(result: Result<Value, String>) -> Feed {
     let sample = match result {
         Ok(sample) => sample,
-        Err(_) => return unavailable("Elia", json!("power_market")),
+        Err(_) => return missing_elia("unavailable"),
     };
     let freshness = if sample["status"] == "stale" {
         "stale"
@@ -63,35 +97,54 @@ fn elia_feed(result: Result<Value, String>) -> Feed {
             "title":"Belgian quarter-hour imbalance settlement price", "source":"Elia",
             "url":sample["source_url"], "observed_at":sample["as_of"],
             "material":"power_market", "value":value, "unit":sample["price_unit"],
-            "quality":sample["latest_quality"], "freshness":freshness,
+            "quality":sample["latest_quality"], "freshness":freshness, "country":"BE", "geo":"BE",
         })
     });
     let status = json!({
         "source":"Elia", "material":"power_market", "status":"ok", "freshness":freshness,
         "quality":sample["latest_quality"], "observed_at":sample["as_of"],
-        "value_available":signal.is_some(),
+        "value_available":signal.is_some(), "country":"BE", "geo":"BE", "url":sample["source_url"],
     });
     Feed { status, signal }
 }
 
-pub async fn snapshot(state: &State) -> Value {
-    let fetch = |material| sources::fetch(&state.client, material, &state.config.eurostat);
-    let (cable, line, substation, power) = tokio::join!(
-        fetch(Material::Cable),
-        fetch(Material::Line),
-        fetch(Material::Substation),
-        elia::fetch(&state.client, &state.config.elia),
+pub async fn snapshot(state: &State, country: Country) -> Value {
+    let today = Utc::now().date_naive();
+    let fetch = |sector: Sector, material: Value| async move {
+        let base = &state.config.eurostat;
+        let url = sources::series_url(base, &sector, "en", country).ok();
+        let result = sources::fetch_localized(&state.client, &sector, base, "en", country).await;
+        eurostat_feed(
+            country,
+            material,
+            url.as_ref().map(|u| u.as_str()),
+            result,
+            today,
+        )
+    };
+    let (cable, line, substation, manufacturing, power) = tokio::join!(
+        fetch(Material::Cable.into(), json!(Material::Cable)),
+        fetch(Material::Line.into(), json!(Material::Line)),
+        fetch(Material::Substation.into(), json!(Material::Substation)),
+        async {
+            if country.is_eu() {
+                None
+            } else {
+                Some(fetch(Sector::MANUFACTURING, json!("manufacturing")).await)
+            }
+        },
+        async {
+            if country.includes_belgium() {
+                elia_feed(elia::fetch(&state.client, &state.config.elia).await)
+            } else {
+                missing_elia("out_of_scope")
+            }
+        },
     );
-    let retrieved_at = Utc::now();
-    let today = retrieved_at.date_naive();
-    let feeds = [
-        eurostat_feed(Material::Cable, cable, today),
-        eurostat_feed(Material::Line, line, today),
-        eurostat_feed(Material::Substation, substation, today),
-        elia_feed(power),
-    ];
+    let mut feeds = vec![cable, line, substation, power];
+    feeds.extend(manufacturing);
     json!({
-        "retrieved_at":retrieved_at,
+        "country":country, "retrieved_at":Utc::now(),
         "source_status":feeds.iter().map(|feed| &feed.status).collect::<Vec<_>>(),
         "signals":feeds.iter().filter_map(|feed| feed.signal.as_ref()).collect::<Vec<_>>(),
     })
@@ -101,6 +154,32 @@ pub async fn snapshot(state: &State) -> Value {
 mod tests {
     use super::*;
     use crate::domain::Observation;
+
+    #[test]
+    fn a_publisher_gap_and_a_request_failure_keep_their_distinct_status_and_geography() {
+        let greece: Country = serde_json::from_value(json!("GR")).unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        for (retrieval, expected) in [(Ok(None), "ok"), (Err("offline".into()), "unavailable")] {
+            let feed = eurostat_feed(
+                greece,
+                json!("line"),
+                Some("publisher query"),
+                retrieval,
+                today,
+            );
+            assert!(feed.signal.is_none());
+            assert_eq!(feed.status["status"], expected);
+            assert_eq!(feed.status["value_available"], false);
+            assert_eq!(feed.status["country"], "GR");
+            assert_eq!(feed.status["geo"], "EL");
+            assert_eq!(feed.status["url"], "publisher query");
+        }
+        let unrelated = missing_elia("out_of_scope");
+        assert!(unrelated.signal.is_none());
+        assert_eq!(unrelated.status["status"], "out_of_scope");
+        assert_eq!(unrelated.status["country"], "BE");
+        assert_eq!(unrelated.status["geo"], "BE");
+    }
 
     #[test]
     fn missing_or_flagged_prices_remain_absent_even_on_successful_retrieval() {
@@ -134,6 +213,7 @@ mod tests {
     #[test]
     fn old_imputed_monthly_observation_keeps_publisher_flag_and_reference_date() {
         let sample = sources::MarketSeries {
+            country: Country::default(),
             title: "EU-27 copper production index".into(),
             dataset_label: "Industrial producer prices - monthly data".into(),
             source_language: "en".into(),
@@ -147,11 +227,16 @@ mod tests {
             }],
         };
         let feed = eurostat_feed(
-            Material::Cable,
-            Ok(sample),
+            Country::default(),
+            json!(Material::Cable),
+            Some("cited dataset"),
+            Ok(Some(sample)),
             NaiveDate::from_ymd_opt(2026, 12, 10).unwrap(),
         );
         let signal = feed.signal.unwrap();
+        assert_eq!(feed.status["value_available"], true);
+        assert_eq!(signal["country"], "EU");
+        assert_eq!(signal["geo"], "EU27_2020");
         assert_eq!(signal["freshness"], "stale");
         assert_eq!(signal["quality"], "i");
         assert_eq!(signal["observed_at"], "2026-01-01");

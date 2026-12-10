@@ -110,7 +110,8 @@ async fn verify(client: &Client, edition: &Edition, date: &str) -> Result<Value,
     }
     Ok(
         json!({"label":release.title,"publisher":PUBLISHER,"url":url,"date":date,
-        "published_at":date,"language":edition.language,"passage_sha256":edition.digest}),
+        "published_at":date,"language":edition.language,"passage_sha256":edition.digest,
+        "country":"BE","geo":"BE"}),
     )
 }
 

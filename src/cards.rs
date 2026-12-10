@@ -47,12 +47,14 @@ pub fn gap(locale: &str, key: &str) -> Outcome {
 mod availability;
 mod availability_copy;
 mod classification;
+mod country;
 mod partner;
 mod power;
 mod procurement;
 
 pub use availability::{availability, availability_gap, supplier_timing_gap};
 pub use classification::add_classification;
+pub use country::{belgian_source_gap, country_market_gap};
 pub use partner::party;
 pub use power::power;
 pub use procurement::procurement;

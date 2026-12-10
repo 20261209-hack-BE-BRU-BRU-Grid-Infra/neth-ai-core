@@ -15,7 +15,7 @@ pub fn power(locale: &str, snapshot: Value) -> Outcome {
     }
     let sources = vec![
         json!({"label":"Elia Open Data · ods162","publisher":"Elia","url":url,
-        "date":date,"observed_at":date,"period":"PT15M"}),
+        "date":date,"observed_at":date,"period":"PT15M","country":"BE","geo":"BE"}),
     ];
     let reading = snapshot["latest_price"].as_f64().map_or_else(
         || l("withheld").to_owned(),

@@ -1,7 +1,7 @@
 use axum::{
     Json,
     body::{Body, Bytes},
-    extract::State as AppState,
+    extract::{Query, State as AppState},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -11,7 +11,10 @@ use std::{convert::Infallible, sync::Arc};
 use tokio::sync::mpsc;
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 
-use crate::{State, application, domain::Material};
+use crate::{
+    State, application,
+    domain::{Country, Material},
+};
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Turn {
@@ -42,6 +45,8 @@ pub struct Request {
     #[serde(alias = "question")]
     pub prompt: String,
     pub locale: String,
+    #[serde(default)]
+    pub country: Country,
     #[serde(default)]
     pub history: Vec<Turn>,
     pub material: Option<Material>,
@@ -147,6 +152,7 @@ pub async fn analyze(
             _=async {
                 let mut result=application::run(&state,&request,&events).await;
                 result.data["request_locale"]=json!(request.locale);
+                result.data["country"]=json!(request.country);
                 let _=events.emit(json!({"type":"answer","text":result.text,"cards":result.cards,
                     "sources":result.sources,"requires_review":result.requires_review,
                     "approval_required":result.requires_review,"data":result.data})).await;
@@ -165,13 +171,22 @@ pub async fn analyze(
         .into_response()
 }
 
-pub async fn signals(AppState(state): AppState<Arc<State>>) -> Response {
+#[derive(Deserialize)]
+pub struct SignalRequest {
+    #[serde(default)]
+    pub country: Country,
+}
+
+pub async fn signals(
+    AppState(state): AppState<Arc<State>>,
+    Query(filter): Query<SignalRequest>,
+) -> Response {
     let Ok(_permit) = state.inflight.clone().try_acquire_owned() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     (
         [(header::CACHE_CONTROL, "no-store")],
-        Json(crate::signals::snapshot(&state).await),
+        Json(crate::signals::snapshot(&state, filter.country).await),
     )
         .into_response()
 }

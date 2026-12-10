@@ -1,4 +1,4 @@
-use super::super::{query_url, source_language};
+use super::super::series_url;
 use super::*;
 use crate::domain::Material;
 use serde_json::json;
@@ -10,7 +10,7 @@ fn sample() -> (Dataset, Sector, Url) {
     )
     .unwrap();
     let mut axes = serde_json::Map::new();
-    for (axis, value) in dimensions(sector.code) {
+    for (axis, value) in dimensions(sector.code, Country::default()) {
         axes.insert(axis.into(), json!({"category":{"index":{(value):0},"label":{(value):format!("published {value}")}}}));
     }
     axes.insert(
@@ -30,7 +30,9 @@ fn sample() -> (Dataset, Sector, Url) {
 #[test]
 fn missing_month_is_omitted_and_latest_imputation_remains_visible() {
     let (dataset, sector, url) = sample();
-    let output = market_series(dataset, &sector, url, "en").unwrap();
+    let output = market_series(dataset, &sector, url, "en", Country::default())
+        .unwrap()
+        .unwrap();
     assert_eq!(output.observations.len(), 2);
     assert_eq!(output.observations[1].date, "2024-12-01");
     assert_eq!(output.observations[1].value, 100.2);
@@ -41,7 +43,7 @@ fn missing_month_is_omitted_and_latest_imputation_remains_visible() {
 fn wrong_unit_duplicate_period_index_and_untrusted_data_origin_are_rejected() {
     let (mut dataset, sector, mut url) = sample();
     dataset.dimension.remove("unit");
-    assert!(market_series(dataset, &sector, url.clone(), "en").is_err());
+    assert!(market_series(dataset, &sector, url.clone(), "en", Country::default()).is_err());
     let (mut dataset, _, _) = sample();
     dataset
         .dimension
@@ -50,9 +52,9 @@ fn wrong_unit_duplicate_period_index_and_untrusted_data_origin_are_rejected() {
         .category
         .index
         .insert("2024-12".into(), 0);
-    assert!(market_series(dataset, &sector, url.clone(), "en").is_err());
+    assert!(market_series(dataset, &sector, url.clone(), "en", Country::default()).is_err());
     url.set_host(Some("example.com")).unwrap();
-    assert!(query_url(&url, sector.code, "en").is_err());
+    assert!(series_url(&url, &sector, "en", Country::default()).is_err());
 }
 
 #[test]
@@ -70,7 +72,9 @@ fn localized_publisher_labels_and_declared_language_survive() {
             "C2444".into(),
             "Erzeugung und erste Bearbeitung von Kupfer".into(),
         );
-    let result = market_series(dataset, &sector, url, "de").unwrap();
+    let result = market_series(dataset, &sector, url, "de", Country::default())
+        .unwrap()
+        .unwrap();
     assert_eq!(result.source_language, "de");
     assert_eq!(
         result.dataset_label,
@@ -82,10 +86,10 @@ fn localized_publisher_labels_and_declared_language_survive() {
 #[test]
 fn mismatched_language_and_absent_publisher_labels_are_rejected() {
     let (dataset, sector, url) = sample();
-    assert!(market_series(dataset, &sector, url.clone(), "fr").is_err());
+    assert!(market_series(dataset, &sector, url.clone(), "fr", Country::default()).is_err());
     let (mut dataset, _, _) = sample();
     dataset.label = " ".into();
-    assert!(market_series(dataset, &sector, url.clone(), "en").is_err());
+    assert!(market_series(dataset, &sector, url.clone(), "en", Country::default()).is_err());
     let (mut dataset, _, _) = sample();
     dataset
         .dimension
@@ -94,7 +98,7 @@ fn mismatched_language_and_absent_publisher_labels_are_rejected() {
         .category
         .label
         .clear();
-    assert!(market_series(dataset, &sector, url, "en").is_err());
+    assert!(market_series(dataset, &sector, url, "en", Country::default()).is_err());
 }
 
 #[test]
@@ -107,7 +111,29 @@ fn only_available_publisher_languages_are_requested() {
         ("it", "en"),
     ] {
         let (_, sector, base) = sample();
-        let url = query_url(&base, sector.code, source_language(locale)).unwrap();
+        let url = series_url(&base, &sector, locale, Country::default()).unwrap();
         assert!(url.query_pairs().any(|(k, v)| k == "lang" && v == expected));
     }
+}
+
+#[test]
+fn national_series_rejects_aggregate_fallback_and_accepts_verified_empty_data() {
+    let country: Country = serde_json::from_value(json!("GR")).unwrap();
+    let (dataset, sector, base) = sample();
+    let url = series_url(&base, &sector, "en", country).unwrap();
+    assert!(
+        url.query_pairs()
+            .any(|(name, value)| name == "geo" && value == "EL")
+    );
+    assert!(market_series(dataset, &sector, url.clone(), "en", country).is_err());
+    let (mut dataset, sector, _) = sample();
+    let geo = &mut dataset.dimension.get_mut("geo").unwrap().category;
+    geo.index = BTreeMap::from([("EL".into(), 0)]);
+    geo.label = BTreeMap::from([("EL".into(), "Greece".into())]);
+    dataset.value.clear();
+    assert!(
+        market_series(dataset, &sector, url, "en", country)
+            .unwrap()
+            .is_none()
+    );
 }

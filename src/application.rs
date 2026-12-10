@@ -22,15 +22,31 @@ async fn procure(state: &State, req: &Request, intent: &Intent, events: &Events)
     let Some(material) = req.material.or(intent.material) else {
         return cards::gap(&req.locale, "no_material");
     };
+    let sector = sources::Sector::from(material);
     let result = events
         .tool(
             "eurostat_series",
             "Eurostat · sts_inpp_m",
-            sources::fetch_localized(&state.client, material, &state.config.eurostat, &req.locale),
+            sources::fetch_localized(
+                &state.client,
+                &sector,
+                &state.config.eurostat,
+                &req.locale,
+                req.country,
+            ),
         )
         .await;
-    let Ok(series) = result else {
-        return cards::gap(&req.locale, "no_source");
+    let Ok(Some(series)) = result else {
+        if req.country.is_eu() {
+            return cards::gap(&req.locale, "no_source");
+        }
+        return cards::country_market_gap(
+            &req.locale,
+            req.country,
+            material,
+            sources::series_url(&state.config.eurostat, &sector, &req.locale, req.country).ok(),
+            sources::source_language(&req.locale),
+        );
     };
     let horizon = req.horizon_months.or(intent.horizon_months).unwrap_or(3);
     let shock = req.shock_pct.or(intent.shock_pct).unwrap_or(0.0);
@@ -120,6 +136,12 @@ pub async fn run(state: &State, req: &Request, events: &Events) -> Outcome {
     let mut outcome = match (timing, intent.topic) {
         (Some(request), _) => availability::answer(state, req, request, events).await,
         (None, Topic::Procurement) => procure(state, req, &intent, events).await,
+        (None, Topic::PowerMarket) if !req.country.includes_belgium() => {
+            cards::belgian_source_gap(&req.locale, req.country, "Elia")
+        }
+        (None, Topic::Party) if !req.country.includes_belgium() => {
+            cards::belgian_source_gap(&req.locale, req.country, "ENGIE Belgium")
+        }
         (None, Topic::PowerMarket) => match events
             .tool(
                 "elia_settlements",
@@ -134,9 +156,13 @@ pub async fn run(state: &State, req: &Request, events: &Events) -> Outcome {
         (None, Topic::Party) => named_party(state, req, events).await,
         (None, Topic::Unsupported) => cards::gap(&req.locale, "unsupported"),
     };
+    if timing.is_none() && matches!(intent.topic, Topic::PowerMarket | Topic::Party) {
+        outcome.data["source_country"] = json!("BE");
+    }
     let material = req.material.or(intent.material);
     if let Some(base) = &state.config.storage
         && timing.is_none()
+        && req.country.is_eu()
         && matches!(intent.topic, Topic::Procurement | Topic::PowerMarket)
     {
         let topic = material

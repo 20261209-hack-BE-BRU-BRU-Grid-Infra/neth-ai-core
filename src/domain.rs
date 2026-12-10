@@ -1,3 +1,6 @@
+mod country;
+pub use country::Country;
+
 use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
