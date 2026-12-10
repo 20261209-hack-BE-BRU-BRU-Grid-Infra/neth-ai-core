@@ -221,6 +221,7 @@ mod tests {
             url: "cited dataset".into(),
             unit: "Index (2021 = 100)".into(),
             quality: Some("i".into()),
+            quality_by_month: Default::default(),
             observations: vec![Observation {
                 date: "2026-01-01".into(),
                 value: 120.0,

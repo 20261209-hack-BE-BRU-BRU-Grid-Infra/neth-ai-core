@@ -40,6 +40,24 @@ fn missing_month_is_omitted_and_latest_imputation_remains_visible() {
 }
 
 #[test]
+fn retains_status_labels_and_unlabelled_codes_only_for_observed_months() {
+    let (mut dataset, sector, url) = sample();
+    dataset.status.insert(0, "p".into());
+    dataset.status.insert(2, "i".into());
+    let series = market_series(dataset, &sector, url, "en", Country::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(series.quality.as_deref(), Some("i"));
+    assert_eq!(
+        series.quality_by_month,
+        BTreeMap::from([
+            ("2024-11".into(), "p".into()),
+            ("2024-12".into(), "imputed by Eurostat".into()),
+        ])
+    );
+}
+
+#[test]
 fn wrong_unit_duplicate_period_index_and_untrusted_data_origin_are_rejected() {
     let (mut dataset, sector, mut url) = sample();
     dataset.dimension.remove("unit");

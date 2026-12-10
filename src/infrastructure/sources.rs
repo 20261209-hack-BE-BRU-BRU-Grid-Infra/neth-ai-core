@@ -2,6 +2,7 @@ mod dataset;
 
 use crate::domain::{Country, Material, Observation};
 use reqwest::{Client, Url};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 const DATASET_PATH: &str = "/eurostat/api/dissemination/statistics/1.0/data/sts_inpp_m";
@@ -17,6 +18,7 @@ pub struct MarketSeries {
     pub url: String,
     pub unit: String,
     pub quality: Option<String>,
+    pub quality_by_month: BTreeMap<String, String>,
     pub observations: Vec<Observation>,
 }
 

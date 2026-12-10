@@ -31,6 +31,20 @@ struct StatusLabels {
     label: BTreeMap<String, String>,
 }
 
+impl Dataset {
+    fn status_at(&self, index: usize) -> Option<(&str, &str)> {
+        let code = self.status.get(&index).filter(|code| !code.is_empty())?;
+        let label = self
+            .extension
+            .status
+            .label
+            .get(code)
+            .filter(|label| !label.trim().is_empty())
+            .unwrap_or(code);
+        Some((code, label))
+    }
+}
+
 #[derive(Deserialize)]
 struct Dimension {
     category: Category,
@@ -126,7 +140,8 @@ fn market_series(
     }
     let mut used = vec![false; periods.len()];
     let mut observations = Vec::new();
-    let mut latest_flag = None;
+    let mut quality_by_month = BTreeMap::new();
+    let mut latest_status = None;
     // Period keys are chronological in this map. Missing observations have no
     // value entry in JSON-stat; a future or unpublished month is never filled.
     for (period, &index) in periods {
@@ -142,7 +157,10 @@ fn market_series(
                 date: format!("{period}-01"),
                 value,
             });
-            latest_flag = dataset.status.get(&index);
+            latest_status = dataset.status_at(index);
+            if let Some((_, label)) = latest_status {
+                quality_by_month.insert(period.clone(), label.to_owned());
+            }
         }
     }
     if observations.is_empty() {
@@ -152,16 +170,10 @@ fn market_series(
     let geo_label = category_label(&dataset, "geo", country.eurostat_geo())?;
     category_label(&dataset, "unit", "I21")?;
     let mut title = format!("{geo_label} · {sector_label}");
-    if let Some(flag) = latest_flag.filter(|value| !value.is_empty()) {
-        let label = dataset
-            .extension
-            .status
-            .label
-            .get(flag)
-            .filter(|text| !text.trim().is_empty())
-            .unwrap_or(flag);
+    if let Some((_, label)) = latest_status {
         title.push_str(&format!(" ({label})"));
     }
+    let quality = latest_status.map(|(code, _)| code.to_owned());
     Ok(Some(MarketSeries {
         country,
         title,
@@ -171,7 +183,8 @@ fn market_series(
         url: url.to_string(),
         // The archive uses a stable unit identity across all source languages.
         unit: "Index (2021 = 100)".into(),
-        quality: latest_flag.cloned().filter(|flag| !flag.is_empty()),
+        quality,
+        quality_by_month,
         observations,
     }))
 }
