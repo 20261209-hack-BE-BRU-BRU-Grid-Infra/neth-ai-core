@@ -17,7 +17,11 @@ COPY Cargo.lock /input/Cargo.lock
 WORKDIR /audit
 RUN cargo-audit audit --file /input/Cargo.lock
 
-FROM toolchain AS build
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS build
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=toolchain /usr/local/rustup/toolchains/ /opt/rust/
+RUN ln -s "$(find /opt/rust -mindepth 1 -maxdepth 1 -type d)" /opt/toolchain
+ENV PATH="/opt/toolchain/bin:${PATH}"
 WORKDIR /workspace
 COPY --from=dependency-audit /input/Cargo.lock ./Cargo.lock
 COPY Cargo.toml ./
