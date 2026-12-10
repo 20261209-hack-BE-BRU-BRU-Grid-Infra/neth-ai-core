@@ -19,11 +19,11 @@ pub fn power(locale: &str, snapshot: Value) -> Outcome {
     ];
     let reading = snapshot["latest_price"].as_f64().map_or_else(
         || l("withheld").to_owned(),
-        |v| format!("{} {} EUR/MWh", l("actual"), number(locale, v, 3)),
+        |v| format!("{} {} EUR/MWh.", l("actual"), number(locale, v, 3)),
     );
     let quality = field(&snapshot, "latest_quality");
     let mut text = format!(
-        "{} · Elia · {date} · {reading}. {} ({quality}).",
+        "{} · Elia · {date} · {reading} {} ({quality}).",
         l("power_market"),
         l("quality")
     );
@@ -54,5 +54,39 @@ pub fn power(locale: &str, snapshot: Value) -> Outcome {
         sources,
         requires_review: false,
         data: json!({"status":status,"power_market":snapshot}),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn withheld_and_measured_readings_join_the_quality_sentence_once() {
+        let mut snapshot = json!({
+            "publisher":"Elia","source_url":"https://opendata.elia.be/data",
+            "as_of":"2026-12-10T16:30:00Z"
+        });
+        for locale in ["en", "es", "de", "fr", "it"] {
+            let quality = label(locale, "quality");
+            snapshot["latest_price"] = Value::Null;
+            snapshot["latest_quality"] = json!("DataIssue");
+            let withheld = power(locale, snapshot.clone());
+            let expected = format!("{} {quality} (DataIssue).", label(locale, "withheld"));
+            assert!(withheld.text.contains(&expected), "{locale}");
+            assert_eq!(withheld.cards[0]["body"], withheld.text);
+
+            snapshot["latest_price"] = json!(-31.125);
+            snapshot["latest_quality"] = json!("NotValidated");
+            let measured = power(locale, snapshot.clone());
+            let price = if locale == "en" { "-31.125" } else { "-31,125" };
+            assert!(
+                measured
+                    .text
+                    .contains(&format!("{price} EUR/MWh. {quality} (NotValidated).")),
+                "{locale}"
+            );
+            assert_eq!(measured.cards[0]["body"], measured.text);
+        }
     }
 }
