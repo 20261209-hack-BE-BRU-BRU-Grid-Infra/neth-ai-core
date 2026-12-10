@@ -7,7 +7,9 @@ use crate::{
     domain::{self, Material},
     infrastructure::{briefing, elia, kev, memory, party, sources},
 };
-use routing::{classify, credential, fallback, requested_parameters, short_followup};
+use routing::{
+    classify, credential, fallback, requested_parameters, short_followup, year_comparison_material,
+};
 use serde_json::{Value, json};
 
 fn material_slug(material: Material) -> &'static str {
@@ -18,8 +20,14 @@ fn material_slug(material: Material) -> &'static str {
     }
 }
 
-async fn procure(state: &State, req: &Request, intent: &Intent, events: &Events) -> Outcome {
-    let Some(material) = req.material.or(intent.material) else {
+async fn procure(
+    state: &State,
+    req: &Request,
+    intent: &Intent,
+    comparison: Option<Material>,
+    events: &Events,
+) -> Outcome {
+    let Some(material) = comparison.or(req.material).or(intent.material) else {
         return cards::gap(&req.locale, "no_material");
     };
     let sector = sources::Sector::from(material);
@@ -48,6 +56,14 @@ async fn procure(state: &State, req: &Request, intent: &Intent, events: &Events)
             sources::source_language(&req.locale),
         );
     };
+    if comparison.is_some() {
+        return cards::year_comparison(
+            &req.locale,
+            material,
+            series,
+            chrono::Utc::now().date_naive(),
+        );
+    }
     let horizon = req.horizon_months.or(intent.horizon_months).unwrap_or(3);
     let shock = req.shock_pct.or(intent.shock_pct).unwrap_or(0.0);
     let analysis = events
@@ -132,10 +148,15 @@ pub async fn run(state: &State, req: &Request, events: &Events) -> Outcome {
             .await
             .unwrap_or_else(|_| fallback(req)),
     };
-    let timing = availability::request(req);
-    let mut outcome = match (timing, intent.topic) {
+    let comparison = year_comparison_material(req);
+    let (topic, timing) = if comparison.is_some() {
+        (Topic::Procurement, None)
+    } else {
+        (intent.topic, availability::request(req))
+    };
+    let mut outcome = match (timing, topic) {
         (Some(request), _) => availability::answer(state, req, request, events).await,
-        (None, Topic::Procurement) => procure(state, req, &intent, events).await,
+        (None, Topic::Procurement) => procure(state, req, &intent, comparison, events).await,
         (None, Topic::PowerMarket) if !req.country.includes_belgium() => {
             cards::belgian_source_gap(&req.locale, req.country, "Elia")
         }
@@ -156,18 +177,18 @@ pub async fn run(state: &State, req: &Request, events: &Events) -> Outcome {
         (None, Topic::Party) => named_party(state, req, events).await,
         (None, Topic::Unsupported) => cards::gap(&req.locale, "unsupported"),
     };
-    if timing.is_none() && matches!(intent.topic, Topic::PowerMarket | Topic::Party) {
+    if timing.is_none() && matches!(topic, Topic::PowerMarket | Topic::Party) {
         outcome.data["source_country"] = json!("BE");
     }
-    let material = req.material.or(intent.material);
+    let material = comparison.or(req.material).or(intent.material);
     if let Some(base) = &state.config.storage
         && timing.is_none()
         && req.country.is_eu()
-        && matches!(intent.topic, Topic::Procurement | Topic::PowerMarket)
+        && matches!(topic, Topic::Procurement | Topic::PowerMarket)
     {
         let topic = material
             .map(material_slug)
-            .unwrap_or(if intent.topic == Topic::PowerMarket {
+            .unwrap_or(if topic == Topic::PowerMarket {
                 "power_market"
             } else {
                 "procurement"

@@ -51,6 +51,7 @@ mod country;
 mod partner;
 mod power;
 mod procurement;
+mod year_comparison;
 
 pub use availability::{availability, availability_gap, supplier_timing_gap};
 pub use classification::add_classification;
@@ -58,6 +59,7 @@ pub use country::{belgian_source_gap, country_market_gap};
 pub use partner::party;
 pub use power::power;
 pub use procurement::procurement;
+pub use year_comparison::year_comparison;
 
 #[cfg(test)]
 mod tests;

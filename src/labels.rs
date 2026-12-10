@@ -10,8 +10,8 @@ mod scenario;
 mod text;
 
 pub use availability::{asks_lead_time, asks_supplier_lead_time, availability_material};
-pub use period::asks_unsupported_period;
-pub use routing::infer;
+pub use period::{asks_unsupported_period, asks_year_comparison};
+pub use routing::{infer, producer_index_material};
 pub use scenario::scenario_inputs;
 
 pub fn label(locale: &str, key: &str) -> &'static str {

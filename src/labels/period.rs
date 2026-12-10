@@ -1,5 +1,8 @@
 use super::text::{has, normalized};
 
+mod year_comparison;
+pub use year_comparison::asks_year_comparison;
+
 pub fn asks_unsupported_period(prompt: &str) -> bool {
     let text = normalized(prompt);
     let periods = [

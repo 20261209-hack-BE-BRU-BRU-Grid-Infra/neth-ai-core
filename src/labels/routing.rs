@@ -202,14 +202,25 @@ fn material(text: &str) -> Option<Material> {
 
 pub fn infer(prompt: &str) -> Option<(Topic, Option<Material>)> {
     let text = normalized(prompt);
-    if has(&text, PARTY) {
+    infer_text(prompt, &text, false)
+}
+
+pub fn producer_index_material(prompt: &str, selected: Option<Material>) -> Option<Material> {
+    match infer_text(prompt, &normalized(prompt), true) {
+        Some((Topic::Procurement, material)) => selected.or(material),
+        _ => None,
+    }
+}
+
+fn infer_text(prompt: &str, text: &str, producer_index: bool) -> Option<(Topic, Option<Material>)> {
+    if has(text, PARTY) {
         return Some((Topic::Party, None));
     }
-    if has(&text, POWER) {
+    if has(text, POWER) {
         return Some((Topic::PowerMarket, None));
     }
     if has(
-        &text,
+        text,
         &[
             "usb",
             "ethernet",
@@ -221,7 +232,7 @@ pub fn infer(prompt: &str) -> Option<(Topic, Option<Material>)> {
     ) {
         return None;
     }
-    let selected = material(&text).or_else(|| (text.trim() == "line").then_some(Material::Line));
+    let selected = material(text).or_else(|| (text.trim() == "line").then_some(Material::Line));
     let named_material = prompt.split_whitespace().any(|word| {
         word.strip_prefix('@')
             .is_some_and(|tag| material(&normalized(tag)).is_some())
@@ -229,11 +240,11 @@ pub fn infer(prompt: &str) -> Option<(Topic, Option<Material>)> {
     let explicit = named_material
         || (selected.is_some()
             && (text.split_whitespace().count() == 1
-                || has(&text, PRICE_OR_GRID)
+                || has(text, PRICE_OR_GRID)
                 || CABLE
                     .iter()
                     .chain(LINE)
                     .chain(SUBSTATION)
                     .any(|term| *term == text.trim())));
-    (explicit || has(&text, PROCUREMENT)).then_some((Topic::Procurement, selected))
+    (producer_index || explicit || has(text, PROCUREMENT)).then_some((Topic::Procurement, selected))
 }

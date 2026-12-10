@@ -1,6 +1,7 @@
 use crate::{
     State,
     api::{Intent, Request, Topic},
+    domain::Material,
     infrastructure::{models, party},
     labels,
 };
@@ -25,6 +26,14 @@ pub(super) fn short_followup(prompt: &str) -> bool {
     ]
     .iter()
     .any(|phrase| text.starts_with(phrase))
+}
+
+/// A monthly producer-price comparison requires an identified material series.
+pub(super) fn year_comparison_material(req: &Request) -> Option<Material> {
+    if !labels::asks_year_comparison(&req.prompt) {
+        return None;
+    }
+    labels::producer_index_material(&req.prompt, req.material)
 }
 
 pub(super) fn fallback(req: &Request) -> Intent {
@@ -143,7 +152,6 @@ pub(super) async fn classify(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::Material;
 
     fn request(prompt: &str) -> Request {
         serde_json::from_value(serde_json::json!({
@@ -170,5 +178,43 @@ mod tests {
     fn reject_unsupported_explicit_period_even_when_model_routes_to_a_live_source() {
         let actual = requested_parameters(&request("copper price last week"), proposed());
         assert_eq!(actual.topic, Topic::Unsupported);
+    }
+
+    #[test]
+    fn annual_comparisons_require_a_procurement_series() {
+        assert_eq!(
+            year_comparison_material(&request(
+                "Compare the copper price index to the same month last year and discuss the cable delivery schedule."
+            )),
+            Some(Material::Cable)
+        );
+        for prompt in [
+            "Compare the electricity market price with the same month last year.",
+            "Compare the price of coffee with the same month last year.",
+            "How much did the copper price rise last year?",
+        ] {
+            assert_eq!(year_comparison_material(&request(prompt)), None, "{prompt}");
+        }
+        let mut scoped = request("Compare the producer price index year over year.");
+        scoped.material = Some(Material::Substation);
+        assert_eq!(year_comparison_material(&scoped), scoped.material);
+        for prompt in [
+            "Compare the USB cable price index with the same month last year.",
+            "Compare the balancing price index with the same month last year.",
+        ] {
+            let mut unrelated = request(prompt);
+            unrelated.material = Some(Material::Cable);
+            assert_eq!(year_comparison_material(&unrelated), None, "{prompt}");
+        }
+        for prompt in [
+            "Comparez l’indice du cuivre au même mois de l’année dernière.",
+            "Vergleiche den Preisindex für Kupfer mit dem Vorjahresmonat.",
+            "Confronta l’indice del rame con lo stesso mese dell’anno scorso.",
+        ] {
+            assert_eq!(
+                year_comparison_material(&request(prompt)),
+                Some(Material::Cable)
+            );
+        }
     }
 }
