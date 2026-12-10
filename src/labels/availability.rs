@@ -30,6 +30,22 @@ const WHEN: &str = terms!(
     "cuanto se tarda|cuando|wie lange|wann|quand|combien de temps|quanto tempo|quando",
     "hoe lang|wanneer",
 );
+const DURATION: &str = terms!(
+    "how much time|how long|how many weeks|how many months|cuanto tiempo",
+    "wie viel zeit|wie lange|combien de temps|quanto tempo|hoeveel tijd|hoe lang",
+);
+const PLANNING: &str = terms!(
+    "plan for|allow for|budget for|set aside|prever|reservar|einplanen|rechnen",
+    "prevoir|compter|prevedere|mettere in conto|inplannen|rekenen",
+);
+const OTHER_PLANNING: &str = terms!(
+    "price|prices|cost|costs|index|forecast|forecasts|outlook|lifespan|installation|maintenance",
+    "precio|precios|coste|prevision|instalacion|mantenimiento|preis|preise|kosten",
+    "prognose|montage|wartung|prix|cout|entretien|prezzo|prezzi|costo|previsione",
+    "installazione|manutenzione|prijs|kostenraming|installatie|onderhoud",
+    "not how|not asking|do not estimate|don t estimate|ignore how|no preguntamos",
+    "nicht gefragt|nicht wie|ne demande pas|pas combien|non chiediamo|non quanto",
+);
 const DELIVERY: &str = terms!(
     "deliver|delivery|delivered|arrive|shipment|order|procure|manufacture|entrega",
     "entregar|suministro|llegar|recibir|lieferung|liefern|geliefert|beschaffung",
@@ -80,7 +96,14 @@ const SUPPLIER: &str = terms!(
 );
 
 fn has_timing(text: &str) -> bool {
-    matches_terms(text, TIMING) || (matches_terms(text, WHEN) && matches_terms(text, DELIVERY))
+    matches_terms(text, TIMING)
+        || (matches_terms(text, WHEN) && matches_terms(text, DELIVERY))
+        || (matches_terms(text, DURATION)
+            && matches_terms(text, PLANNING)
+            && [CABLES, LINES, TRANSFORMERS]
+                .iter()
+                .any(|terms| matches_terms(text, terms))
+            && !matches_terms(text, OTHER_PLANNING))
 }
 
 pub fn asks_lead_time(prompt: &str) -> bool {
@@ -216,6 +239,34 @@ mod tests {
         ] {
             assert!(asks_supplier_lead_time(prompt), "{prompt}");
             assert_eq!(availability_material(prompt), None, "{prompt}");
+        }
+    }
+
+    #[test]
+    fn recognizes_procurement_duration_without_the_term_delivery() {
+        for prompt in [
+            "How much time should we plan for a large power transformer?",
+            "How many months should we allow for a large power transformer?",
+            "¿Cuánto tiempo debemos prever para un transformador de potencia?",
+            "Wie viel Zeit sollten wir für einen Leistungstransformator einplanen?",
+            "Combien de temps faut-il prévoir pour un transformateur de puissance ?",
+            "Quanto tempo dobbiamo prevedere per un trasformatore di potenza?",
+        ] {
+            assert_eq!(
+                availability_material(prompt),
+                Some(Material::Substation),
+                "{prompt}"
+            );
+        }
+        for prompt in [
+            "How much should we budget for a large power transformer?",
+            "How long should we plan for transformer prices to keep rising?",
+            "How much time should we plan for transformer maintenance?",
+            "We are not asking how much time to allow for transformers.",
+            "How much time should we plan for our meeting?",
+            "How much time should we plan for the transformer model?",
+        ] {
+            assert!(!asks_lead_time(prompt), "{prompt}");
         }
     }
 
