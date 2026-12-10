@@ -46,9 +46,12 @@ def official(raw, hostname):
     return url
 
 
-def analyze(base, locale, prompt):
+def analyze(base, locale, prompt, *, country=None):
     run = str(uuid.uuid4())
-    mime, raw = request(base + "/v1/analyze", {"request_id": run, "locale": locale, "prompt": prompt})
+    payload = {"request_id": run, "locale": locale, "prompt": prompt}
+    if country is not None:
+        payload["country"] = country
+    mime, raw = request(base + "/v1/analyze", payload)
     require(mime == "application/x-ndjson", "response must use NDJSON")
     events = [json.loads(line) for line in raw.splitlines()]
     require(events and all(e["request_id"] == run for e in events), "mixed or missing request IDs")
