@@ -1,0 +1,32 @@
+name: Audit locked Rust dependencies
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '47 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Audit Cargo.lock with the release scanner
+        env:
+          DOCKER_BUILDKIT: '1'
+          SCANNER_REVISION: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: |
+          context="$(mktemp -d "$RUNNER_TEMP/neth-lock-audit.XXXXXXXX")"
+          trap 'rm -rf -- "$context"' EXIT
+          git show "${SCANNER_REVISION}:Dockerfile" > "$context/Dockerfile"
+          git show HEAD:Cargo.lock > "$context/Cargo.lock"
+          docker build --pull --no-cache --target dependency-audit "$context"
