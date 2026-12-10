@@ -81,6 +81,8 @@ def eurostat_signal(country, material, state, signal):
                 and signal["country"] == country and signal["geo"] == GEO.get(country, country),
                 "wrong national measurement/source")
         check_url(signal["url"], country, material, "en")
+        require(signal["history"] == [{"date": day, "value": value} for day, value, _ in history],
+                f"{country} {material}: dashboard history differs from published periods or values")
         require((signal["observed_at"], signal["value"], signal.get("quality")) == history[-1],
                 f"{country} {material}: latest dashboard value or quality differs")
     return metric(country, material, history)
@@ -104,7 +106,8 @@ def dashboard(base, country, *, legacy=False):
         require(power["status"] in {"ok", "unavailable"}, "Belgian coverage was hidden")
         if "power_market" in signals:
             require(signals["power_market"]["country"] == "BE" and
-                    signals["power_market"]["unit"] == "EUR/MWh", "Elia market or unit changed")
+                    signals["power_market"]["unit"] == "EUR/MWh" and "history" not in signals["power_market"],
+                    "Elia market, unit or scope changed")
     else:
         require(power["status"] == "out_of_scope" and "power_market" not in signals,
                 "a Belgian balancing signal leaked into a different national market")

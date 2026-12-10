@@ -68,7 +68,7 @@ fn eurostat_feed(
             "observed_at":analysis.latest.date, "material":material, "value":analysis.latest.value,
             "unit":series.unit, "quality":series.quality, "freshness":freshness,
             "language":series.source_language, "dataset_label":series.dataset_label,
-            "country":country, "geo":country.eurostat_geo(),
+            "country":country, "geo":country.eurostat_geo(), "history":series.observations,
         })),
     }
 }
