@@ -117,6 +117,26 @@ pub struct Outcome {
     pub data: Value,
 }
 
+pub struct Answer {
+    pub outcome: Outcome,
+    pub follow_ups: Vec<String>,
+}
+
+impl Answer {
+    fn into_frame(self, request: &Request) -> Value {
+        let mut outcome = self.outcome;
+        outcome.data["request_locale"] = json!(request.locale);
+        outcome.data["country"] = json!(request.market());
+        let mut frame = json!({"type":"answer","text":outcome.text,"cards":outcome.cards,
+            "sources":outcome.sources,"requires_review":outcome.requires_review,
+            "approval_required":outcome.requires_review,"data":outcome.data});
+        if !self.follow_ups.is_empty() {
+            frame["presentation"] = json!({"kind":"follow_up","questions":self.follow_ups});
+        }
+        frame
+    }
+}
+
 pub struct Events {
     tx: mpsc::Sender<Bytes>,
     pub id: String,
@@ -183,13 +203,7 @@ pub async fn analyze(
             _=disconnected.closed()=>{},
             _=async {
                 let frame = match application::run(&state, &request, &events).await {
-                    Ok(mut result) => {
-                        result.data["request_locale"] = json!(request.locale);
-                        result.data["country"] = json!(request.market());
-                        json!({"type":"answer","text":result.text,"cards":result.cards,
-                            "sources":result.sources,"requires_review":result.requires_review,
-                            "approval_required":result.requires_review,"data":result.data})
-                    }
+                    Ok(result) => result.into_frame(&request),
                     Err(code) => json!({"type":"error", "code":code}),
                 };
                 let _ = events.emit(frame).await;
@@ -231,6 +245,31 @@ pub async fn signals(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_model_generated_follow_ups_appear_on_the_answer_frame() {
+        let request: Request = serde_json::from_value(json!({
+            "request_id":"s", "locale":"en", "prompt":"Which market?"
+        }))
+        .unwrap();
+        let frame = |follow_ups| {
+            Answer {
+                outcome: crate::cards::gap("en", "no_material"),
+                follow_ups,
+            }
+            .into_frame(&request)
+        };
+        let original = frame(vec![]);
+        assert!(original.get("presentation").is_none());
+        let mut generated = frame(vec!["What is the cable index?".to_owned()]);
+        let presentation = generated.as_object_mut().unwrap().remove("presentation");
+        assert_eq!(
+            presentation,
+            Some(json!({"kind":"follow_up","questions":["What is the cable index?"]}))
+        );
+        assert_eq!(generated, original);
+    }
+
     #[test]
     fn validates_run_before_dispatch() {
         let mut json = json!({"request_id":"a-1","prompt":"Copper","locale":"en"});

@@ -2,7 +2,7 @@ mod availability;
 mod routing;
 use crate::{
     State,
-    api::{Events, Intent, Outcome, Request, Topic},
+    api::{Answer, Events, Intent, Outcome, Request, Topic},
     cards,
     domain::{self, Material},
     infrastructure::{briefing, elia, kev, memory, models, party, sources, web_search},
@@ -115,7 +115,7 @@ async fn named_party(state: &State, req: &Request, events: &Events) -> Outcome {
     }
 }
 
-pub async fn run(state: &State, req: &Request, events: &Events) -> Result<Outcome, &'static str> {
+pub async fn run(state: &State, req: &Request, events: &Events) -> Result<Answer, &'static str> {
     let cfg = &state.config;
     let country = req.curated_country();
     if cfg.provider.is_empty() {
@@ -150,7 +150,10 @@ pub async fn run(state: &State, req: &Request, events: &Events) -> Result<Outcom
             .map_err(|_| "model_failed")?;
         outcome.data["answer_model"] = json!(label);
         outcome.data["intent_model"] = json!(label);
-        return Ok(outcome);
+        return Ok(Answer {
+            outcome,
+            follow_ups: vec![],
+        });
     }
     let (topic, timing, comparison) = if req.research_country.is_some() {
         (intent.topic, None, None)
@@ -256,5 +259,8 @@ pub async fn run(state: &State, req: &Request, events: &Events) -> Result<Outcom
     outcome.text = reply.text;
     outcome.data["intent_model"] = json!(label);
     outcome.data["answer_model"] = json!(label);
-    Ok(outcome)
+    Ok(Answer {
+        outcome,
+        follow_ups: reply.follow_ups,
+    })
 }

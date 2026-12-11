@@ -3,6 +3,7 @@
 import json
 import math
 import sys
+import unicodedata
 import uuid
 from datetime import date, datetime
 from urllib.error import URLError
@@ -46,6 +47,20 @@ def official(raw, hostname):
     return url
 
 
+def check_follow_ups(presentation):
+    require(isinstance(presentation, dict) and set(presentation) == {"kind", "questions"}
+            and presentation["kind"] == "follow_up", "invalid follow-up presentation")
+    questions = presentation["questions"]
+    require(isinstance(questions, list) and 1 <= len(questions) <= 3, "expected one to three follow-ups")
+    for question in questions:
+        require(isinstance(question, str) and 1 <= len(question) <= 180 and question == question.strip(),
+                "invalid follow-up question length or whitespace")
+        require(not any(unicodedata.category(c) in {"Cc", "Cs"} or c in "\u061c\u200e\u200f"
+                        or "\u2028" <= c <= "\u202e" or "\u2066" <= c <= "\u2069" for c in question),
+                "follow-up question contains a control character or line break")
+    require(len(set(questions)) == len(questions), "repeated follow-up question")
+
+
 def analyze(base, locale, prompt, *, country=None, history=None, expect_web_search=False):
     run = str(uuid.uuid4())
     payload = {"request_id": run, "locale": locale, "prompt": prompt}
@@ -84,6 +99,8 @@ def analyze(base, locale, prompt, *, country=None, history=None, expect_web_sear
     answer_tool = "web_search" if answer["data"]["status"] == "web_research" else "model_answer"
     require(finished.get(answer_tool) == "completed" and answer["data"].get("answer_model") == intent_model,
             "missing completed answer model receipt")
+    if "presentation" in answer:
+        check_follow_ups(answer["presentation"])
     return answer, finished
 
 
@@ -213,6 +230,7 @@ def conversation(base):
     token = "Juniper-" + uuid.uuid4().hex[:8]
     prompt = f"Hi, my project nickname is {token}. Greet me briefly."
     greeting, first_tools = analyze(base, "en", prompt)
+    require("presentation" in greeting, "greeting lacks model-generated follow-up questions")
     history = [{"role":"user","text":prompt}, {"role":"assistant","text":greeting["text"]}]
     recalled, next_tools = analyze(base, "en", "What project nickname did I give you? Reply with just the name.", history=history)
     for answer, tools in [(greeting, first_tools), (recalled, next_tools)]:
