@@ -38,7 +38,15 @@ pub(super) fn year_comparison_material(req: &Request) -> Option<Material> {
 
 /// Explicit periods and scenario magnitudes in the request govern every routing provider.
 pub(super) fn requested_parameters(req: &Request, mut intent: Intent) -> Intent {
-    if matches!(intent.topic, Topic::Procurement | Topic::PowerMarket)
+    if matches!(intent.topic, Topic::Procurement | Topic::WebResearch)
+        && req.country.is_some()
+        && req.research_country.is_none()
+        && let Some(material) = labels::named_producer_index(&req.prompt)
+        && req.material.is_none_or(|selected| selected == material)
+    {
+        intent.topic = Topic::Procurement;
+        intent.material = Some(material);
+    } else if matches!(intent.topic, Topic::Procurement | Topic::PowerMarket)
         && labels::asks_unsupported_period(&req.prompt)
     {
         intent.topic = Topic::WebResearch;
@@ -103,6 +111,55 @@ mod tests {
     fn research_explicit_period_outside_the_specialist_feed() {
         let actual = requested_parameters(&request("copper price last week"), proposed());
         assert_eq!(actual.topic, Topic::WebResearch);
+    }
+
+    #[test]
+    fn typed_and_transcribed_german_index_requests_use_the_same_series() {
+        for prompt in [
+            "Show the recent copper price index for Germany. What does it mean for cable buyers?",
+            "Show the recent copper price index for Germany and what does it mean for cable buyers?",
+            "Chart the historical copper price index for Germany.",
+            "For Germany’s Eurostat copper producer price index, compare the most recent published month with the immediately previous month. State both month names and index values, then the percentage change. Explain what the change means for a cable buyer.",
+        ] {
+            let mut req = request(prompt);
+            req.country = Some(serde_json::from_value(serde_json::json!("DE")).unwrap());
+            req.explicit_market = true;
+            for topic in [Topic::WebResearch, Topic::Procurement] {
+                let mut routed = proposed();
+                routed.topic = topic;
+                routed.material = None;
+                let resolved = requested_parameters(&req, routed);
+                assert_eq!((resolved.topic, resolved.material), (Topic::Procurement, Some(Material::Cable)));
+                assert_eq!(req.curated_country().eurostat_geo(), "DE");
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_web_scope_and_unmonitored_measurements_keep_their_research_route() {
+        for (prompt, market) in [
+            ("Search the web for news about the German copper price index.", None),
+            ("Show the LME copper price index for Germany.", None),
+            ("Show the coffee price index for Germany. What does it mean for cable buyers?", None),
+            ("Show the copper price index for Germany and France.", None),
+            ("Show the German copper price index last week.", None),
+            ("Show the recent copper price index for Brazil.", Some("BR")),
+        ] {
+            let mut req = request(prompt);
+            req.research_country = market.map(str::to_owned);
+            if market.is_none() {
+                req.country = Some(serde_json::from_value(serde_json::json!("DE")).unwrap());
+            }
+            let mut routed = proposed();
+            routed.topic = Topic::WebResearch;
+            assert_eq!(requested_parameters(&req, routed).topic, Topic::WebResearch, "{prompt}");
+        }
+        // With no resolved geography the EU default would misrepresent another market.
+        let mut unresolved = proposed();
+        unresolved.topic = Topic::WebResearch;
+        assert_eq!(requested_parameters(
+            &request("Show the recent copper price index for Brazil."), unresolved
+        ).topic, Topic::WebResearch);
     }
 
     #[test]

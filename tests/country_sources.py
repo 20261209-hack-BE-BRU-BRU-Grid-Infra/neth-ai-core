@@ -114,8 +114,8 @@ def dashboard(base, country, *, legacy=False):
     return {"country": country, "legacy": legacy, "series": compared, "elia_status": power["status"]}
 
 
-def copper_brief(base, country, locale):
-    answer, tools = analyze(base, locale, "Eurostat copper producer prices", country=country)
+def copper_brief(base, country, locale, prompt="Eurostat copper producer prices"):
+    answer, tools = analyze(base, locale, prompt, country=country)
     data = answer["data"]
     language = locale if locale in {"de", "fr"} else "en"
     history = published(country, "cable", language)
@@ -182,6 +182,9 @@ def main(base):
                   for country, locale in (("DE", "de"), ("FR", "fr"), ("IT", "it"), ("GR", "en")))
     checks.extend([
         ("legacy_dashboard", lambda: dashboard(base, "EU", legacy=True), ()),
+        ("german_copper_for_buyers", copper_brief, (
+            base, "DE", "en", "Show the recent copper price index for Germany. What does it mean for cable buyers?"
+        )),
         ("foreign_power", foreign_research, (base, "What are the imbalance settlement prices?", "elia_settlements")),
         ("foreign_partner", foreign_research, (base, "What is ENGIE doing in the German power market?", "publisher_releases")),
         ("validate_country", invalid_scope, (base,)),
