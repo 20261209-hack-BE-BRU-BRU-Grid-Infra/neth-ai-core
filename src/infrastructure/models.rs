@@ -80,7 +80,7 @@ fn parse_intent(text: &str) -> Result<Intent, String> {
     if text.len() > 2048 {
         return Err("Oversized intent".into());
     }
-    let result: Value = serde_json::from_str(text).map_err(|_| "Malformed model intent")?;
+    let mut result: Value = serde_json::from_str(text).map_err(|_| "Malformed model intent")?;
     let keys = [
         "topic",
         "material",
@@ -94,47 +94,55 @@ fn parse_intent(text: &str) -> Result<Intent, String> {
     {
         return Err("Unexpected model intent fields".into());
     }
-    if !matches!(
+    let needs_query = !matches!(
         result["topic"].as_str(),
-        Some(
-            "procurement"
-                | "power_market"
-                | "party"
-                | "web_research"
-                | "conversation"
-                | "unsupported"
-        )
-    ) || !(result["material"].is_null()
-        || matches!(
-            result["material"].as_str(),
-            Some("cable" | "line" | "substation")
-        ))
-        || !(result["horizon_months"].is_null()
-            || result["horizon_months"]
-                .as_u64()
-                .is_some_and(|v| (1..=6).contains(&v)))
-        || !(result["shock_pct"].is_null()
-            || result["shock_pct"]
-                .as_f64()
-                .is_some_and(|v| v.is_finite() && v > -100.0 && v <= 10000.0))
-        || (result["topic"] != "procurement"
-            && keys[1..4].iter().any(|field| !result[*field].is_null()))
-        || !match result["topic"].as_str() {
-            Some("conversation" | "unsupported") => result["public_query"].is_null(),
-            _ => result["public_query"].as_str().is_some_and(valid_query),
-        }
+        Some("conversation" | "unsupported")
+    );
+    if !(result["public_query"].as_str().is_some_and(valid_query)
+        || (!needs_query && result["public_query"].is_null()))
     {
-        return Err("Unsupported model intent or scenario".into());
+        return Err("Invalid public research question".into());
     }
-    serde_json::from_value(result).map_err(|_| "Invalid typed model intent".into())
+    let procurement = result["topic"] == "procurement";
+    if !procurement {
+        let horizon = &result["horizon_months"];
+        if !(horizon.is_null() || horizon.is_i64() || horizon.is_u64())
+            || !(result["shock_pct"].is_null() || result["shock_pct"].is_number())
+        {
+            return Err("Invalid model scenario fields".into());
+        }
+        // Incidental periods and percentages in a news question are not scenarios.
+        result["horizon_months"] = Value::Null;
+        result["shock_pct"] = Value::Null;
+    }
+    let mut intent: Intent =
+        serde_json::from_value(result).map_err(|_| "Invalid typed model intent")?;
+    if intent.horizon_months.is_some_and(|v| !(1..=6).contains(&v))
+        || intent
+            .shock_pct
+            .is_some_and(|v| !v.is_finite() || v <= -100.0 || v > 10000.0)
+    {
+        return Err("Unsupported procurement scenario".into());
+    }
+    if !procurement {
+        intent.material = None;
+    }
+    if !needs_query {
+        intent.public_query = None;
+    }
+    Ok(intent)
 }
 
 fn valid_query(query: &str) -> bool {
     !query.trim().is_empty()
         && query.len() <= 512
-        && query
-            .chars()
-            .all(|c| c.is_alphanumeric() || " -–—.,'’()?!¿¡%&/$€£¥+:".contains(c))
+        && !query.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '@' | '\\' | '<' | '>' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                )
+        })
         && !query.contains("//")
 }
 

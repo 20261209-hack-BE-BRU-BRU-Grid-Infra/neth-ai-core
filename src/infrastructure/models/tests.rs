@@ -73,7 +73,7 @@ fn conversational_routing_and_generation_share_bounded_history() {
         parse_intent(
             r#"{"topic":"conversation","material":"cable","horizon_months":null,"shock_pct":null,"public_query":null}"#
         )
-        .is_err()
+        .is_ok_and(|intent| intent.material.is_none())
     );
 }
 
@@ -95,5 +95,32 @@ fn web_research_requires_a_bounded_public_query_independent_of_the_transcript() 
     }
     intent["topic"] = json!("conversation");
     intent["public_query"] = json!("a private meeting");
-    assert!(parse_intent(&intent.to_string()).is_err());
+    assert!(
+        parse_intent(&intent.to_string())
+            .unwrap()
+            .public_query
+            .is_none()
+    );
+}
+
+#[test]
+fn web_research_about_grid_materials_uses_the_public_query_without_a_feed_filter() {
+    let mut reply = json!({"topic":"web_research","material":"cable","horizon_months":null,"shock_pct":null,
+        "public_query":"Producción de cobre en Chile; ¿qué significa para la compra de cables?"});
+    let intent = parse_intent(&reply.to_string()).unwrap();
+    assert_eq!(intent.topic, crate::api::Topic::WebResearch);
+    assert!(intent.material.is_none());
+    assert!(intent.public_query.unwrap().contains("Chile"));
+    reply["material"] = json!("substation");
+    reply["public_query"] =
+        json!("Latest Bank of Japan rate decision and implications for imported grid transformers");
+    reply["horizon_months"] = json!(12);
+    reply["shock_pct"] = json!(1.25);
+    let intent = parse_intent(&reply.to_string()).unwrap();
+    assert_eq!(intent.topic, crate::api::Topic::WebResearch);
+    assert!(
+        intent.material.is_none() && intent.horizon_months.is_none() && intent.shock_pct.is_none()
+    );
+    reply["horizon_months"] = json!("untrusted filter");
+    assert!(parse_intent(&reply.to_string()).is_err());
 }
