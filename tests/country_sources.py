@@ -147,11 +147,11 @@ def copper_brief(base, country, locale):
 
 
 def foreign_research(base, prompt, tool):
-    answer, tools = analyze(base, "en", prompt, country="DE")
-    require(answer["data"]["country"] == "DE" and tool not in tools,
-            "Belgian-only evidence was used for a German answer")
-    if tools.get("web_search") == "failed":
+    answer, tools = analyze(base, "en", prompt, country="DE", expect_web_search=True)
+    require(tool not in tools, "Belgian-only evidence was used for a German answer")
+    if answer["type"] == "error":
         raise Incomplete("No cited German market answer available on this run")
+    require(answer["data"]["country"] == "DE", "wrong country for German market research")
     sources = answer["sources"]
     require(tools.get("web_search") == "completed" and answer["data"]["status"] == "web_research"
             and sources and "[1]" in answer["text"] and answer["cards"][0]["sources"] == sources,

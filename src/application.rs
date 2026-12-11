@@ -134,7 +134,7 @@ pub async fn run(state: &State, req: &Request, events: &Events) -> Result<Outcom
             || (matches!(intent.topic, Topic::PowerMarket | Topic::Party)
                 && !country.includes_belgium()))
     {
-        let searched = events
+        let mut outcome = events
             .tool(
                 "web_search",
                 "Search public market sources",
@@ -146,14 +146,9 @@ pub async fn run(state: &State, req: &Request, events: &Events) -> Result<Outcom
                     req.explicit_market.then(|| req.market()),
                 ),
             )
-            .await;
-        let mut outcome = match searched {
-            Ok(mut answer) => {
-                answer.data["answer_model"] = json!(label);
-                answer
-            }
-            Err(_) => cards::gap(&req.locale, "no_source"),
-        };
+            .await
+            .map_err(|_| "model_failed")?;
+        outcome.data["answer_model"] = json!(label);
         outcome.data["intent_model"] = json!(label);
         return Ok(outcome);
     }

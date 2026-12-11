@@ -46,7 +46,7 @@ def official(raw, hostname):
     return url
 
 
-def analyze(base, locale, prompt, *, country=None, history=None):
+def analyze(base, locale, prompt, *, country=None, history=None, expect_web_search=False):
     run = str(uuid.uuid4())
     payload = {"request_id": run, "locale": locale, "prompt": prompt}
     if history is not None:
@@ -58,8 +58,6 @@ def analyze(base, locale, prompt, *, country=None, history=None):
     events = [json.loads(line) for line in raw.splitlines()]
     require(events and all(e["request_id"] == run for e in events), "mixed or missing request IDs")
     answer = events[-1]
-    require(answer["type"] == "answer" and answer["data"]["request_locale"] == locale, "missing localized final answer")
-    require(isinstance(answer["cards"], list) and answer["text"] and answer["approval_required"] == answer["requires_review"], "incomplete answer")
     active, finished = set(), {}
     for event in events[:-1]:
         tool, status = event["tool"], event["status"]
@@ -73,15 +71,19 @@ def analyze(base, locale, prompt, *, country=None, history=None):
             active.remove(tool)
             finished[tool] = status
     require(not active and finished.get("model_intent") == "completed", "open or absent tool traces")
+    if finished.get("web_search") == "failed":
+        require(answer["type"] == "error" and answer.get("code") == "model_failed"
+                and not {"text", "cards", "sources", "data", "presentation"} & answer.keys(),
+                "failed lookup did not terminate with a model error")
+        require(expect_web_search, "unexpected failed web lookup for this topic")
+        return answer, finished
+    require(answer["type"] == "answer" and answer["data"]["request_locale"] == locale, "missing localized final answer")
+    require(isinstance(answer["cards"], list) and answer["text"] and answer["approval_required"] == answer["requires_review"], "incomplete answer")
     intent_model = answer["data"].get("intent_model")
     require(isinstance(intent_model, str) and intent_model.strip(), "missing intent model receipt")
-    if finished.get("web_search") == "failed":
-        require(answer["data"]["status"] == "insufficient_evidence" and not answer["sources"]
-                and not answer["data"].get("answer_model"), "failed lookup claimed an answer")
-    else:
-        answer_tool = "web_search" if answer["data"]["status"] == "web_research" else "model_answer"
-        require(finished.get(answer_tool) == "completed" and answer["data"].get("answer_model") == intent_model,
-                "missing completed answer model receipt")
+    answer_tool = "web_search" if answer["data"]["status"] == "web_research" else "model_answer"
+    require(finished.get(answer_tool) == "completed" and answer["data"].get("answer_model") == intent_model,
+            "missing completed answer model receipt")
     return answer, finished
 
 
