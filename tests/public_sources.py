@@ -72,10 +72,16 @@ def analyze(base, locale, prompt, *, country=None, history=None):
             require(type(event["duration_ms"]) is int and event["duration_ms"] >= 0, "missing measured tool duration")
             active.remove(tool)
             finished[tool] = status
-    require(not active and finished, "open or absent tool traces")
-    require(finished.get("model_intent") == "completed" and finished.get("model_answer") == "completed"
-            and answer["data"].get("intent_model") == answer["data"].get("answer_model")
-            and isinstance(answer["data"].get("answer_model"), str) and answer["data"]["answer_model"].strip(), "missing real model receipts")
+    require(not active and finished.get("model_intent") == "completed", "open or absent tool traces")
+    intent_model = answer["data"].get("intent_model")
+    require(isinstance(intent_model, str) and intent_model.strip(), "missing intent model receipt")
+    if finished.get("web_search") == "failed":
+        require(answer["data"]["status"] == "insufficient_evidence" and not answer["sources"]
+                and not answer["data"].get("answer_model"), "failed lookup claimed an answer")
+    else:
+        answer_tool = "web_search" if answer["data"]["status"] == "web_research" else "model_answer"
+        require(finished.get(answer_tool) == "completed" and answer["data"].get("answer_model") == intent_model,
+                "missing completed answer model receipt")
     return answer, finished
 
 

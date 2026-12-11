@@ -41,7 +41,7 @@ pub(super) fn requested_parameters(req: &Request, mut intent: Intent) -> Intent 
     if matches!(intent.topic, Topic::Procurement | Topic::PowerMarket)
         && labels::asks_unsupported_period(&req.prompt)
     {
-        intent.topic = Topic::Unsupported;
+        intent.topic = Topic::WebResearch;
     }
     if intent.topic == Topic::Procurement {
         match labels::scenario_inputs(&req.prompt) {
@@ -89,6 +89,7 @@ mod tests {
             material: Some(Material::Cable),
             horizon_months: Some(1),
             shock_pct: Some(99.0),
+            public_query: Some("Copper prices last week".into()),
         }
     }
     #[test]
@@ -99,9 +100,9 @@ mod tests {
         assert_eq!(actual.horizon_months, Some(3));
     }
     #[test]
-    fn reject_unsupported_explicit_period_even_when_model_routes_to_a_live_source() {
+    fn research_explicit_period_outside_the_specialist_feed() {
         let actual = requested_parameters(&request("copper price last week"), proposed());
-        assert_eq!(actual.topic, Topic::Unsupported);
+        assert_eq!(actual.topic, Topic::WebResearch);
     }
 
     #[test]

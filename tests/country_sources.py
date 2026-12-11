@@ -9,7 +9,7 @@ import json
 import sys
 from functools import lru_cache
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qsl, urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from public_sources import Incomplete, analyze, official, request, require
 
@@ -146,13 +146,19 @@ def copper_brief(base, country, locale):
     return {**metric(country, "cable", history), "locale": locale, "tool": tools["eurostat_series"]}
 
 
-def foreign_gap(base, prompt, tool):
+def foreign_research(base, prompt, tool):
     answer, tools = analyze(base, "en", prompt, country="DE")
-    require(answer["data"]["country"] == "DE" and answer["data"]["source_country"] == "BE"
-            and answer["data"]["reason"] == "geography_unavailable" and not answer["requires_review"]
-            and not answer["sources"] and all(card["type"] == "evidence_gap" for card in answer["cards"])
-            and tool not in tools, "Belgian-only evidence was used for a national answer")
-    return {"country": "DE", "excluded_tool": tool, "reason": answer["data"]["reason"]}
+    require(answer["data"]["country"] == "DE" and tool not in tools,
+            "Belgian-only evidence was used for a German answer")
+    if tools.get("web_search") == "failed":
+        raise Incomplete("No cited German market answer available on this run")
+    sources = answer["sources"]
+    require(tools.get("web_search") == "completed" and answer["data"]["status"] == "web_research"
+            and sources and "[1]" in answer["text"] and answer["cards"][0]["sources"] == sources,
+            "missing completed, cited German market research")
+    require(all(urlsplit(s["url"]).scheme == "https" and urlsplit(s["url"]).hostname == s["publisher"]
+                and s["retrieved_at"] for s in sources), "missing public web source receipts")
+    return {"country": "DE", "excluded_tool": tool, "sources": len(sources)}
 
 
 def invalid_scope(base):
@@ -176,8 +182,8 @@ def main(base):
                   for country, locale in (("DE", "de"), ("FR", "fr"), ("IT", "it"), ("GR", "en")))
     checks.extend([
         ("legacy_dashboard", lambda: dashboard(base, "EU", legacy=True), ()),
-        ("foreign_power", foreign_gap, (base, "What are the imbalance settlement prices?", "elia_settlements")),
-        ("foreign_partner", foreign_gap, (base, "Prepare a meeting with ENGIE about Vilvoorde.", "publisher_releases")),
+        ("foreign_power", foreign_research, (base, "What are the imbalance settlement prices?", "elia_settlements")),
+        ("foreign_partner", foreign_research, (base, "What is ENGIE doing in the German power market?", "publisher_releases")),
         ("validate_country", invalid_scope, (base,)),
     ])
     outcomes = set()

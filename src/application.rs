@@ -5,7 +5,7 @@ use crate::{
     api::{Events, Intent, Outcome, Request, Topic},
     cards,
     domain::{self, Material},
-    infrastructure::{briefing, elia, kev, memory, models, party, sources},
+    infrastructure::{briefing, elia, kev, memory, models, party, sources, web_search},
 };
 use routing::{credential, requested_parameters, short_followup, year_comparison_material};
 use serde_json::json;
@@ -126,11 +126,35 @@ pub async fn run(state: &State, req: &Request, events: &Events) -> Result<Outcom
         .await
         .map_err(|_| "model_failed")?;
     let intent = requested_parameters(req, routed);
-    let comparison = year_comparison_material(req);
-    let (topic, timing) = if comparison.is_some() {
-        (Topic::Procurement, None)
+    if let Some(query) = intent.public_query.as_deref()
+        && (intent.topic == Topic::WebResearch
+            || req.research_country.is_some()
+            || (matches!(intent.topic, Topic::PowerMarket | Topic::Party)
+                && !req.country.includes_belgium()))
+    {
+        let searched = events
+            .tool(
+                "web_search",
+                "Search public market sources",
+                web_search::research(state, &auth, query, &req.locale),
+            )
+            .await;
+        let mut outcome = match searched {
+            Ok(mut answer) => {
+                answer.data["answer_model"] = json!(label);
+                answer
+            }
+            Err(_) => cards::gap(&req.locale, "no_source"),
+        };
+        outcome.data["intent_model"] = json!(label);
+        return Ok(outcome);
+    }
+    let (topic, timing, comparison) = if req.research_country.is_some() {
+        (intent.topic, None, None)
+    } else if let Some(material) = year_comparison_material(req) {
+        (Topic::Procurement, None, Some(material))
     } else {
-        (intent.topic, availability::request(req))
+        (intent.topic, availability::request(req), None)
     };
     let mut outcome = match (timing, topic) {
         (Some(request), _) => availability::answer(state, req, request, events).await,
@@ -160,7 +184,7 @@ pub async fn run(state: &State, req: &Request, events: &Events) -> Result<Outcom
             requires_review: false,
             data: json!({"status": "conversation"}),
         },
-        (None, Topic::Unsupported) => cards::gap(&req.locale, "unsupported"),
+        (None, Topic::Unsupported | Topic::WebResearch) => cards::gap(&req.locale, "unsupported"),
     };
     if timing.is_none() && matches!(topic, Topic::PowerMarket | Topic::Party) {
         outcome.data["source_country"] = json!("BE");

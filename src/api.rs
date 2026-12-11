@@ -28,6 +28,7 @@ pub enum Topic {
     Procurement,
     PowerMarket,
     Party,
+    WebResearch,
     Conversation,
     Unsupported,
 }
@@ -38,6 +39,7 @@ pub struct Intent {
     pub material: Option<Material>,
     pub horizon_months: Option<u8>,
     pub shock_pct: Option<f64>,
+    pub public_query: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -48,6 +50,7 @@ pub struct Request {
     pub locale: String,
     #[serde(default)]
     pub country: Country,
+    pub research_country: Option<String>,
     #[serde(default)]
     pub history: Vec<Turn>,
     pub material: Option<Material>,
@@ -56,6 +59,12 @@ pub struct Request {
 }
 
 impl Request {
+    pub fn market(&self) -> &str {
+        self.research_country
+            .as_deref()
+            .unwrap_or(self.country.code())
+    }
+
     fn valid(&self) -> bool {
         !self.request_id.is_empty()
             && self.request_id.len() <= 128
@@ -64,6 +73,12 @@ impl Request {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
             && matches!(self.locale.as_str(), "en" | "es" | "fr" | "de" | "it")
+            && self.research_country.as_deref().is_none_or(|code| {
+                self.country.is_eu()
+                    && code.len() == 2
+                    && code.bytes().all(|b| b.is_ascii_uppercase())
+                    && serde_json::from_value::<Country>(json!(code)).is_err()
+            })
             && !self.prompt.trim().is_empty()
             && self.prompt.chars().count() <= 4_000
             && self.history.len() <= 40
@@ -154,7 +169,7 @@ pub async fn analyze(
                 let frame = match application::run(&state, &request, &events).await {
                     Ok(mut result) => {
                         result.data["request_locale"] = json!(request.locale);
-                        result.data["country"] = json!(request.country);
+                        result.data["country"] = json!(request.market());
                         json!({"type":"answer","text":result.text,"cards":result.cards,
                             "sources":result.sources,"requires_review":result.requires_review,
                             "approval_required":result.requires_review,"data":result.data})
@@ -214,5 +229,21 @@ mod tests {
         json["history"] = json!([]);
         json["horizon_months"] = json!(12);
         assert!(!from(&json));
+    }
+
+    #[test]
+    fn research_scope_does_not_expand_the_curated_countries() {
+        let request = |code| {
+            serde_json::from_value::<Request>(json!({"request_id":"r",
+            "locale":"en","prompt":"What changed?","research_country":code}))
+            .unwrap()
+        };
+        let india = request("IN");
+        assert!(india.valid());
+        assert_eq!(india.market(), "IN");
+        assert!(india.country.is_eu());
+        for code in ["EU", "BE", "lowercase", "1A", "JP&geo=BE"] {
+            assert!(!request(code).valid());
+        }
     }
 }

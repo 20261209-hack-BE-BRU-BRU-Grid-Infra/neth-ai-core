@@ -6,3 +6,4 @@ pub mod memory;
 pub mod models;
 pub mod party;
 pub mod sources;
+pub mod web_search;

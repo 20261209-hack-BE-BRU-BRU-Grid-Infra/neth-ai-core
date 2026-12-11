@@ -36,8 +36,8 @@ fn rejects_incomplete_or_refused_provider_output() {
 
 #[test]
 fn limits_model_to_known_tools_and_valid_scenarios() {
-    let valid =
-        json!({"topic":"procurement","material":"line","horizon_months":3,"shock_pct":-5.0});
+    let valid = json!({"topic":"procurement","material":"line","horizon_months":3,"shock_pct":-5.0,
+            "public_query":"EU aluminium price index"});
     assert!(parse_intent(&valid.to_string()).is_ok());
     for (field, value) in [
         ("topic", json!("run")),
@@ -65,14 +65,35 @@ fn conversational_routing_and_generation_share_bounded_history() {
     assert_eq!(data["country"], "BE");
     assert!(
         parse_intent(
-            r#"{"topic":"conversation","material":null,"horizon_months":null,"shock_pct":null}"#
+            r#"{"topic":"conversation","material":null,"horizon_months":null,"shock_pct":null,"public_query":null}"#
         )
         .is_ok()
     );
     assert!(
         parse_intent(
-            r#"{"topic":"conversation","material":"cable","horizon_months":null,"shock_pct":null}"#
+            r#"{"topic":"conversation","material":"cable","horizon_months":null,"shock_pct":null,"public_query":null}"#
         )
         .is_err()
     );
+}
+
+#[test]
+fn web_research_requires_a_bounded_public_query_independent_of_the_transcript() {
+    let mut intent = json!({"topic":"web_research","material":null,"horizon_months":null,"shock_pct":null,
+        "public_query":"¿Qué ha publicado el Banco de Japón sobre tipos de interés?"});
+    assert!(parse_intent(&intent.to_string()).is_ok());
+    for invalid in [
+        json!(null),
+        json!(""),
+        json!("two\nlines"),
+        json!("name@internal.example"),
+        json!("https://private.example/notes"),
+        json!("x".repeat(513)),
+    ] {
+        intent["public_query"] = invalid;
+        assert!(parse_intent(&intent.to_string()).is_err());
+    }
+    intent["topic"] = json!("conversation");
+    intent["public_query"] = json!("a private meeting");
+    assert!(parse_intent(&intent.to_string()).is_err());
 }
