@@ -46,9 +46,11 @@ def official(raw, hostname):
     return url
 
 
-def analyze(base, locale, prompt, *, country=None):
+def analyze(base, locale, prompt, *, country=None, history=None):
     run = str(uuid.uuid4())
     payload = {"request_id": run, "locale": locale, "prompt": prompt}
+    if history is not None:
+        payload["history"] = history
     if country is not None:
         payload["country"] = country
     mime, raw = request(base + "/v1/analyze", payload)
@@ -57,7 +59,7 @@ def analyze(base, locale, prompt, *, country=None):
     require(events and all(e["request_id"] == run for e in events), "mixed or missing request IDs")
     answer = events[-1]
     require(answer["type"] == "answer" and answer["data"]["request_locale"] == locale, "missing localized final answer")
-    require(answer["cards"] and answer["text"] and answer["approval_required"] == answer["requires_review"], "incomplete answer")
+    require(isinstance(answer["cards"], list) and answer["text"] and answer["approval_required"] == answer["requires_review"], "incomplete answer")
     active, finished = set(), {}
     for event in events[:-1]:
         tool, status = event["tool"], event["status"]
@@ -71,6 +73,9 @@ def analyze(base, locale, prompt, *, country=None):
             active.remove(tool)
             finished[tool] = status
     require(not active and finished, "open or absent tool traces")
+    require(finished.get("model_intent") == "completed" and finished.get("model_answer") == "completed"
+            and answer["data"].get("intent_model") == answer["data"].get("answer_model")
+            and isinstance(answer["data"].get("answer_model"), str) and answer["data"]["answer_model"].strip(), "missing real model receipts")
     return answer, finished
 
 
@@ -158,9 +163,10 @@ def power(base):
     require((r["included_count"], r["minimum"], r["maximum"]) ==
             (len(prices), min(prices, default=None), max(prices, default=None)), "flagged or missing price entered aggregate")
     value = latest["published_price"] if latest["quality"] in {"Validated", "NotValidated"} else None
-    require(sample["latest_price"] == value and latest["quality"] in answer["text"], "incorrect latest value or hidden quality")
+    visible = " ".join([answer["text"], *(card["body"] for card in answer["cards"])])
+    require(sample["latest_price"] == value and latest["quality"] in visible, "incorrect latest value or hidden quality")
     if value is None:
-        require("no usable price" in answer["text"], "missing explicit price abstention")
+        require("no usable price" in visible, "missing explicit price abstention")
 
 
 def party(base):
@@ -193,6 +199,19 @@ def party(base):
         raise Incomplete("ENGIE publisher evidence unavailable or changed for one or more editions")
     require(len(citations) == len(rows) == 4 and set(rows) == {(d, lang) for d in ("2025-11-14", "2026-01-26")
             for lang in ("fr", "nl")}, "missing or duplicated ENGIE dates or language editions")
+
+
+def conversation(base):
+    token = "Juniper-" + uuid.uuid4().hex[:8]
+    prompt = f"Hi, my project nickname is {token}. Greet me briefly."
+    greeting, first_tools = analyze(base, "en", prompt)
+    history = [{"role":"user","text":prompt}, {"role":"assistant","text":greeting["text"]}]
+    recalled, next_tools = analyze(base, "en", "What project nickname did I give you? Reply with just the name.", history=history)
+    for answer, tools in [(greeting, first_tools), (recalled, next_tools)]:
+        require(answer["data"]["status"] == "conversation" and answer["cards"] == [] and answer["sources"] == []
+                and not answer["requires_review"], "chat turn included unsupported evidence or review")
+        require(set(tools) == {"model_intent", "model_answer"}, "greeting or recall invoked a market tool")
+    require(token in recalled["text"] and greeting["text"] != recalled["text"], "reply ignored the conversation history")
 
 
 def unsupported(base):
@@ -285,7 +304,7 @@ if __name__ == "__main__":
         sys.exit("usage: python3 public_sources.py [service-base-url]")
     base = (sys.argv[1] if len(sys.argv) == 2 else "http://127.0.0.1:8080").rstrip("/")
     failed = incomplete = False
-    for check in (health, dashboard, copper, power, party, unsupported,
+    for check in (health, dashboard, conversation, copper, power, party, unsupported,
                   cable_lead_time, transformer_lead_time, overhead_lead_time):
         try:
             check(base)

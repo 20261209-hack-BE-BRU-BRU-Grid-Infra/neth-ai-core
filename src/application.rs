@@ -5,12 +5,10 @@ use crate::{
     api::{Events, Intent, Outcome, Request, Topic},
     cards,
     domain::{self, Material},
-    infrastructure::{briefing, elia, kev, memory, party, sources},
+    infrastructure::{briefing, elia, kev, memory, models, party, sources},
 };
-use routing::{
-    classify, credential, fallback, requested_parameters, short_followup, year_comparison_material,
-};
-use serde_json::{Value, json};
+use routing::{credential, requested_parameters, short_followup, year_comparison_material};
+use serde_json::json;
 
 fn material_slug(material: Material) -> &'static str {
     match material {
@@ -116,38 +114,18 @@ async fn named_party(state: &State, req: &Request, events: &Events) -> Outcome {
     }
 }
 
-pub async fn run(state: &State, req: &Request, events: &Events) -> Outcome {
-    let mut model_used = None;
-    let mut credential_used = None;
-    let model = if state.config.provider.is_empty() {
-        None
-    } else {
-        let label = format!("{} · {}", state.config.provider, state.config.model);
-        let result = events
-            .tool("model_intent", &label, async {
-                let auth = credential(state).await?;
-                let intent = classify(state, req, &auth).await?;
-                credential_used = Some(auth);
-                Ok(intent)
-            })
-            .await
-            .ok();
-        if result.is_some() {
-            model_used = Some(label)
-        }
-        result
-    };
-    let intent = match model {
-        Some(intent) => requested_parameters(req, intent),
-        None => events
-            .tool(
-                "locale_router",
-                "Classify the question using supported market terms",
-                async { Ok(fallback(req)) },
-            )
-            .await
-            .unwrap_or_else(|_| fallback(req)),
-    };
+pub async fn run(state: &State, req: &Request, events: &Events) -> Result<Outcome, &'static str> {
+    let cfg = &state.config;
+    if cfg.provider.is_empty() {
+        return Err("model_unavailable");
+    }
+    let label = format!("{} · {}", cfg.provider, cfg.model);
+    let auth = credential(state).await.map_err(|_| "model_unavailable")?;
+    let routed = events
+        .tool("model_intent", &label, models::classify(state, req, &auth))
+        .await
+        .map_err(|_| "model_failed")?;
+    let intent = requested_parameters(req, routed);
     let comparison = year_comparison_material(req);
     let (topic, timing) = if comparison.is_some() {
         (Topic::Procurement, None)
@@ -175,6 +153,13 @@ pub async fn run(state: &State, req: &Request, events: &Events) -> Outcome {
             Err(_) => cards::gap(&req.locale, "no_source"),
         },
         (None, Topic::Party) => named_party(state, req, events).await,
+        (None, Topic::Conversation) => Outcome {
+            text: String::new(),
+            cards: vec![],
+            sources: vec![],
+            requires_review: false,
+            data: json!({"status": "conversation"}),
+        },
         (None, Topic::Unsupported) => cards::gap(&req.locale, "unsupported"),
     };
     if timing.is_none() && matches!(topic, Topic::PowerMarket | Topic::Party) {
@@ -225,51 +210,24 @@ pub async fn run(state: &State, req: &Request, events: &Events) -> Outcome {
             cards::add_classification(&mut outcome, &req.locale, decisions);
         }
     }
-    if let Some(auth) = credential_used
-        && matches!(state.config.provider.as_str(), "azure" | "openai")
-        && outcome.cards.len() > 1
-    {
-        let cfg = &state.config;
-        if let Ok(order) = events
-            .tool(
-                "briefing_selection",
-                "Prioritize verified evidence for the requested briefing",
-                briefing::rank(
-                    &state.client,
-                    &cfg.provider,
-                    &cfg.azure_base,
-                    &auth.0,
-                    auth.1,
-                    &cfg.model,
-                    &req.prompt,
-                    &req.locale,
-                    &outcome.cards,
-                ),
-            )
-            .await
-        {
-            // Append all remaining evidence and qualifications in their original order.
-            let mut prioritized = order.clone();
-            for index in 0..outcome.cards.len() {
-                if !prioritized.contains(&index) {
-                    prioritized.push(index)
-                }
-            }
-            let cards: Vec<_> = prioritized
-                .iter()
-                .filter_map(|idx| outcome.cards.get(*idx).cloned())
-                .collect();
-            if cards.len() == outcome.cards.len() {
-                outcome.text = cards
-                    .iter()
-                    .filter_map(|card| card["body"].as_str())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                outcome.cards = cards;
-                outcome.data["briefing_selection"] = json!({"model":cfg.model,"prioritized":order});
-            }
-        }
+    let reply = events
+        .tool(
+            "model_answer",
+            &label,
+            briefing::generate(state, req, &auth, &outcome),
+        )
+        .await
+        .map_err(|_| "model_failed")?;
+    if outcome.cards.len() > 1 {
+        outcome.cards = reply
+            .order
+            .iter()
+            .map(|&index| outcome.cards[index].clone())
+            .collect();
+        outcome.data["briefing_selection"] = json!({"model":cfg.model,"prioritized":reply.order});
     }
-    outcome.data["intent_model"] = model_used.map(Value::String).unwrap_or(Value::Null);
-    outcome
+    outcome.text = reply.text;
+    outcome.data["intent_model"] = json!(label);
+    outcome.data["answer_model"] = json!(label);
+    Ok(outcome)
 }

@@ -2,7 +2,7 @@ use crate::{
     State,
     api::{Intent, Request, Topic},
     domain::Material,
-    infrastructure::{models, party},
+    infrastructure::models,
     labels,
 };
 
@@ -36,40 +36,6 @@ pub(super) fn year_comparison_material(req: &Request) -> Option<Material> {
     labels::producer_index_material(&req.prompt, req.material)
 }
 
-pub(super) fn fallback(req: &Request) -> Intent {
-    let mut route = labels::infer(&req.prompt);
-    if party::supports(&req.prompt) {
-        route = Some((Topic::Party, None))
-    }
-    if route.is_none() && short_followup(&req.prompt) {
-        route = req
-            .history
-            .iter()
-            .rev()
-            .filter(|t| t.role == "user")
-            .find_map(|t| {
-                if party::supports(&t.text) {
-                    Some((Topic::Party, None))
-                } else {
-                    labels::infer(&t.text)
-                }
-            });
-    }
-    let (mut topic, material) = route.unwrap_or((Topic::Unsupported, None));
-    if req.material.is_some() && route.is_none() {
-        topic = Topic::Procurement
-    }
-    requested_parameters(
-        req,
-        Intent {
-            topic,
-            material,
-            horizon_months: None,
-            shock_pct: None,
-        },
-    )
-}
-
 /// Explicit periods and scenario magnitudes in the request govern every routing provider.
 pub(super) fn requested_parameters(req: &Request, mut intent: Intent) -> Intent {
     if matches!(intent.topic, Topic::Procurement | Topic::PowerMarket)
@@ -100,52 +66,10 @@ pub(super) async fn credential(state: &State) -> Result<(String, bool), String> 
         )
         .await?;
         Ok((token, true))
+    } else if cfg.key.is_empty() {
+        Err("No model credential configured".into())
     } else {
         Ok((cfg.key.clone(), false))
-    }
-}
-
-pub(super) async fn classify(
-    state: &State,
-    req: &Request,
-    auth: &(String, bool),
-) -> Result<Intent, String> {
-    let cfg = &state.config;
-    if cfg.provider == "azure" {
-        if auth.1 {
-            models::classify_on_azure_with_token(
-                &state.client,
-                &cfg.azure_base,
-                &auth.0,
-                &cfg.model,
-                &req.prompt,
-                &req.history,
-                &req.locale,
-            )
-            .await
-        } else {
-            models::classify_on_azure(
-                &state.client,
-                &cfg.azure_base,
-                &auth.0,
-                &cfg.model,
-                &req.prompt,
-                &req.history,
-                &req.locale,
-            )
-            .await
-        }
-    } else {
-        models::classify(
-            &state.client,
-            &cfg.provider,
-            &auth.0,
-            &cfg.model,
-            &req.prompt,
-            &req.history,
-            &req.locale,
-        )
-        .await
     }
 }
 

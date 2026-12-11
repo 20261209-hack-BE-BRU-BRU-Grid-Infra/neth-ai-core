@@ -51,3 +51,28 @@ fn limits_model_to_known_tools_and_valid_scenarios() {
         assert!(parse_intent(&invalid.to_string()).is_err());
     }
 }
+
+#[test]
+fn conversational_routing_and_generation_share_bounded_history() {
+    let req: Request = serde_json::from_value(json!({
+        "request_id":"chat-1","locale":"en","country":"BE","prompt":"What was my project called?",
+        "history":[{"role":"user","text":"Call this project Juniper."},{"role":"assistant","text":"Understood."}]
+    })).unwrap();
+    let data = input(&req);
+    assert_eq!(data["recent"][0]["text"], "Call this project Juniper.");
+    assert_eq!(data["recent"][1]["role"], "assistant");
+    assert_eq!(data["question"], req.prompt);
+    assert_eq!(data["country"], "BE");
+    assert!(
+        parse_intent(
+            r#"{"topic":"conversation","material":null,"horizon_months":null,"shock_pct":null}"#
+        )
+        .is_ok()
+    );
+    assert!(
+        parse_intent(
+            r#"{"topic":"conversation","material":"cable","horizon_months":null,"shock_pct":null}"#
+        )
+        .is_err()
+    );
+}

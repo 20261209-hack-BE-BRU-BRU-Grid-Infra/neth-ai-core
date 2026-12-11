@@ -28,6 +28,7 @@ pub enum Topic {
     Procurement,
     PowerMarket,
     Party,
+    Conversation,
     Unsupported,
 }
 
@@ -150,12 +151,17 @@ pub async fn analyze(
         tokio::select! {
             _=disconnected.closed()=>{},
             _=async {
-                let mut result=application::run(&state,&request,&events).await;
-                result.data["request_locale"]=json!(request.locale);
-                result.data["country"]=json!(request.country);
-                let _=events.emit(json!({"type":"answer","text":result.text,"cards":result.cards,
-                    "sources":result.sources,"requires_review":result.requires_review,
-                    "approval_required":result.requires_review,"data":result.data})).await;
+                let frame = match application::run(&state, &request, &events).await {
+                    Ok(mut result) => {
+                        result.data["request_locale"] = json!(request.locale);
+                        result.data["country"] = json!(request.country);
+                        json!({"type":"answer","text":result.text,"cards":result.cards,
+                            "sources":result.sources,"requires_review":result.requires_review,
+                            "approval_required":result.requires_review,"data":result.data})
+                    }
+                    Err(code) => json!({"type":"error", "code":code}),
+                };
+                let _ = events.emit(frame).await;
             }=>{}
         }
     });
