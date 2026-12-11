@@ -29,6 +29,7 @@ async fn procure(
         return cards::gap(&req.locale, "no_material");
     };
     let sector = sources::Sector::from(material);
+    let country = req.curated_country();
     let result = events
         .tool(
             "eurostat_series",
@@ -38,19 +39,19 @@ async fn procure(
                 &sector,
                 &state.config.eurostat,
                 &req.locale,
-                req.country,
+                country,
             ),
         )
         .await;
     let Ok(Some(series)) = result else {
-        if req.country.is_eu() {
+        if country.is_eu() {
             return cards::gap(&req.locale, "no_source");
         }
         return cards::country_market_gap(
             &req.locale,
-            req.country,
+            country,
             material,
-            sources::series_url(&state.config.eurostat, &sector, &req.locale, req.country).ok(),
+            sources::series_url(&state.config.eurostat, &sector, &req.locale, country).ok(),
             sources::source_language(&req.locale),
         );
     };
@@ -116,6 +117,7 @@ async fn named_party(state: &State, req: &Request, events: &Events) -> Outcome {
 
 pub async fn run(state: &State, req: &Request, events: &Events) -> Result<Outcome, &'static str> {
     let cfg = &state.config;
+    let country = req.curated_country();
     if cfg.provider.is_empty() {
         return Err("model_unavailable");
     }
@@ -130,13 +132,19 @@ pub async fn run(state: &State, req: &Request, events: &Events) -> Result<Outcom
         && (intent.topic == Topic::WebResearch
             || req.research_country.is_some()
             || (matches!(intent.topic, Topic::PowerMarket | Topic::Party)
-                && !req.country.includes_belgium()))
+                && !country.includes_belgium()))
     {
         let searched = events
             .tool(
                 "web_search",
                 "Search public market sources",
-                web_search::research(state, &auth, query, &req.locale),
+                web_search::research(
+                    state,
+                    &auth,
+                    query,
+                    &req.locale,
+                    req.explicit_market.then(|| req.market()),
+                ),
             )
             .await;
         let mut outcome = match searched {
@@ -159,11 +167,11 @@ pub async fn run(state: &State, req: &Request, events: &Events) -> Result<Outcom
     let mut outcome = match (timing, topic) {
         (Some(request), _) => availability::answer(state, req, request, events).await,
         (None, Topic::Procurement) => procure(state, req, &intent, comparison, events).await,
-        (None, Topic::PowerMarket) if !req.country.includes_belgium() => {
-            cards::belgian_source_gap(&req.locale, req.country, "Elia")
+        (None, Topic::PowerMarket) if !country.includes_belgium() => {
+            cards::belgian_source_gap(&req.locale, country, "Elia")
         }
-        (None, Topic::Party) if !req.country.includes_belgium() => {
-            cards::belgian_source_gap(&req.locale, req.country, "ENGIE Belgium")
+        (None, Topic::Party) if !country.includes_belgium() => {
+            cards::belgian_source_gap(&req.locale, country, "ENGIE Belgium")
         }
         (None, Topic::PowerMarket) => match events
             .tool(
@@ -192,7 +200,7 @@ pub async fn run(state: &State, req: &Request, events: &Events) -> Result<Outcom
     let material = comparison.or(req.material).or(intent.material);
     if let Some(base) = &state.config.storage
         && timing.is_none()
-        && req.country.is_eu()
+        && country.is_eu()
         && matches!(topic, Topic::Procurement | Topic::PowerMarket)
     {
         let topic = material

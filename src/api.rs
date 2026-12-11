@@ -20,6 +20,8 @@ use crate::{
 pub struct Turn {
     pub role: String,
     pub text: String,
+    #[serde(default)]
+    pub interrupted: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
@@ -48,9 +50,11 @@ pub struct Request {
     #[serde(alias = "question")]
     pub prompt: String,
     pub locale: String,
-    #[serde(default)]
-    pub country: Country,
+    #[serde(default, deserialize_with = "supplied_country")]
+    pub country: Option<Country>,
     pub research_country: Option<String>,
+    #[serde(default)]
+    pub explicit_market: bool,
     #[serde(default)]
     pub history: Vec<Turn>,
     pub material: Option<Material>,
@@ -58,11 +62,21 @@ pub struct Request {
     pub shock_pct: Option<f64>,
 }
 
+fn supplied_country<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Country>, D::Error> {
+    Country::deserialize(deserializer).map(Some)
+}
+
 impl Request {
+    pub fn curated_country(&self) -> Country {
+        self.country.unwrap_or_default()
+    }
+
     pub fn market(&self) -> &str {
         self.research_country
             .as_deref()
-            .unwrap_or(self.country.code())
+            .unwrap_or(self.curated_country().code())
     }
 
     fn valid(&self) -> bool {
@@ -73,8 +87,9 @@ impl Request {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
             && matches!(self.locale.as_str(), "en" | "es" | "fr" | "de" | "it")
+            && (!self.explicit_market || self.country.is_some() || self.research_country.is_some())
             && self.research_country.as_deref().is_none_or(|code| {
-                self.country.is_eu()
+                self.country.is_none()
                     && code.len() == 2
                     && code.bytes().all(|b| b.is_ascii_uppercase())
                     && serde_json::from_value::<Country>(json!(code)).is_err()
@@ -82,10 +97,11 @@ impl Request {
             && !self.prompt.trim().is_empty()
             && self.prompt.chars().count() <= 4_000
             && self.history.len() <= 40
-            && self
-                .history
-                .iter()
-                .all(|t| matches!(t.role.as_str(), "user" | "assistant") && t.text.len() <= 12_000)
+            && self.history.iter().all(|t| {
+                matches!(t.role.as_str(), "user" | "assistant")
+                    && (!t.interrupted || t.role == "user")
+                    && t.text.len() <= 12_000
+            })
             && self.horizon_months.is_none_or(|v| (1..=6).contains(&v))
             && self
                 .shock_pct
@@ -232,6 +248,26 @@ mod tests {
     }
 
     #[test]
+    fn explicit_market_requires_a_selector_and_only_user_turns_can_be_interrupted() {
+        let mut request =
+            json!({"request_id":"s","locale":"en","prompt":"Grid costs","explicit_market":true});
+        let valid = |value: &Value| {
+            serde_json::from_value::<Request>(value.clone()).is_ok_and(|req| req.valid())
+        };
+        assert!(!valid(&request));
+        request["country"] = json!("EU");
+        assert!(valid(&request));
+        request["history"] = json!([{"role":"assistant","text":"Earlier","interrupted":true}]);
+        assert!(!valid(&request));
+        request["history"][0]["role"] = json!("user");
+        assert!(valid(&request));
+        request["research_country"] = json!("JP");
+        assert!(!valid(&request));
+        request.as_object_mut().unwrap().remove("country");
+        assert!(valid(&request));
+    }
+
+    #[test]
     fn research_scope_does_not_expand_the_curated_countries() {
         let request = |code| {
             serde_json::from_value::<Request>(json!({"request_id":"r",
@@ -241,7 +277,7 @@ mod tests {
         let india = request("IN");
         assert!(india.valid());
         assert_eq!(india.market(), "IN");
-        assert!(india.country.is_eu());
+        assert!(india.curated_country().is_eu());
         for code in ["EU", "BE", "lowercase", "1A", "JP&geo=BE"] {
             assert!(!request(code).valid());
         }

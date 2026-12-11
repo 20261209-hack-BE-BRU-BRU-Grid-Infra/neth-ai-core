@@ -59,9 +59,12 @@ fn conversational_routing_and_generation_share_bounded_history() {
         "history":[{"role":"user","text":"Call this project Juniper."},{"role":"assistant","text":"Understood."}]
     })).unwrap();
     let data = input(&req);
-    assert_eq!(data["recent"][0]["text"], "Call this project Juniper.");
-    assert_eq!(data["recent"][1]["role"], "assistant");
-    assert_eq!(data["question"], req.prompt);
+    assert_eq!(data["turns"][0]["text"], "Call this project Juniper.");
+    assert_eq!(data["turns"][1]["role"], "assistant");
+    assert_eq!(
+        data["turns"][2],
+        json!({"role":"user","text":req.prompt,"current":true})
+    );
     assert_eq!(data["country"], "BE");
     assert!(
         parse_intent(
@@ -74,6 +77,23 @@ fn conversational_routing_and_generation_share_bounded_history() {
             r#"{"topic":"conversation","material":"cable","horizon_months":null,"shock_pct":null,"public_query":null}"#
         )
         .is_ok_and(|intent| intent.material.is_none())
+    );
+}
+
+#[test]
+fn current_steer_follows_the_superseded_turn_in_the_private_model_input() {
+    let req: Request = serde_json::from_value(json!({
+        "request_id":"steer","locale":"en","research_country":"JP","explicit_market":true,
+        "prompt":"Search the web for battery storage auctions in Japan. What is new there?",
+        "history":[{"role":"user","text":"Search for battery storage news in India.","interrupted":true}]
+    })).unwrap();
+    let data = input(&req);
+    assert_eq!(data["country"], "JP");
+    assert_eq!(data["explicit_market"], true);
+    assert_eq!(data["turns"][0]["interrupted"], true);
+    assert_eq!(
+        data["turns"][1],
+        json!({"role":"user","text":req.prompt,"current":true})
     );
 }
 
